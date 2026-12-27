@@ -7,7 +7,7 @@ permissions: {contents: read}
 concurrency: {group: "build-${{ github.ref }}", cancel-in-progress: true}
 jobs:
   image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Playwright in e2e does not support a newer one yet
     timeout-minutes: 15
     permissions: {contents: read, packages: write}
     env: {IMAGE: "ghcr.io/${{ github.repository }}"}
