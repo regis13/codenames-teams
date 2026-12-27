@@ -1,0 +1,425 @@
+'use strict';
+// ---------- helpers ----------
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem('cn-' + k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem('cn-' + k, v); } catch { /* private mode */ } },
+};
+const LANG = TEXT[store.get('lang')] ? store.get('lang') : (() => {
+  for (const l of navigator.languages || []) {
+    const c = l.slice(0, 2).toLowerCase();
+    if (c === 'uk') return 'uk';
+    if (c === 'ru' || c === 'be') return 'ru';
+  }
+  return 'uk';
+})();
+document.documentElement.lang = LANG;
+const t = (key, ...args) => (TEXT[LANG][key] ?? key).replace(/\{(\d)\}/g, (_, i) => args[i]);
+
+// h('button.big', {onclick}, 'text', child…) makes an element. Text is never HTML.
+function h(tag, props, ...children) {
+  const [name, ...classes] = tag.split('.');
+  const e = document.createElement(name);
+  e.className = classes.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) e[k] = v;
+    else if (k === 'class') e.className += ' ' + v;
+    else if (k === 'value') e.value = v;
+    else if (k === 'checked') e.checked = v;
+    else if (k.startsWith('--')) e.style.setProperty(k, v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...children.flat(9).filter((c) => c !== null && c !== undefined && c !== false));
+  return e;
+}
+
+// paint replaces the content of a part only when its key changed, so that fields keep the focus.
+const painted = new Map();
+function paint(id, key, make) {
+  key = JSON.stringify(key);
+  const box = $(id);
+  if (!box || painted.get(box) === key) return;
+  painted.set(box, key);
+  box.replaceChildren(...[make()].flat(9).filter(Boolean));
+}
+
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 3500);
+}
+
+// ---------- sound ----------
+let audio, muted = store.get('muted') === '1';
+document.addEventListener('pointerdown', () => { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); }, { passive: true });
+function beep(...notes) {
+  if (muted || !audio || audio.state !== 'running') return;
+  notes.forEach(([freq, at, length = 0.12, volume = 0.08]) => {
+    const o = audio.createOscillator(), g = audio.createGain(), s = audio.currentTime + at;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(volume, s);
+    g.gain.exponentialRampToValueAtTime(0.0001, s + length);
+    o.connect(g).connect(audio.destination);
+    o.start(s); o.stop(s + length);
+  });
+}
+
+// ---------- state ----------
+let S = null; // the last state of the server
+let received = 0; // performance.now() of this state
+let sets = [], home = '';
+const roomID = (location.pathname.match(/^\/r\/([a-z0-9]+)$/) || [])[1];
+const me = () => S.players.find((p) => p.id === S.you);
+const player = (id) => S.players.find((p) => p.id === id);
+const isHost = () => S.you === S.host;
+const running = () => S.game && !S.game.winner;
+const DOTS = ['#f6c945', '#7ed957', '#c78bff', '#ff9f45', '#4de0d0', '#ff7ac0', '#a8b4ff', '#d8ff6b', '#ffb3a7', '#9adfff', '#e0c097', '#b0ffb8'];
+const dot = (id) => h('i.dot', { '--c': DOTS[(parseInt(id.slice(1), 10) - 1) % DOTS.length], title: player(id)?.name });
+
+// ---------- connection ----------
+let ws = null, fails = 0, retry = null, stopped = false;
+function connect() {
+  clearTimeout(retry);
+  if (stopped) return;
+  const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const socket = ws = new WebSocket(`${scheme}${location.host}/ws/${roomID}?name=${encodeURIComponent(store.get('name') || '')}`);
+  socket.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'error') return toast(TEXT[LANG].err[m.error] || TEXT[LANG].err.action);
+    fails = 0;
+    const old = S;
+    S = m; received = performance.now();
+    render(old);
+  };
+  socket.onclose = (e) => {
+    if (socket !== ws) return;
+    const final = { 4404: 'noRoom', 4403: 'kicked', 4429: 'roomFull' }[e.code];
+    if (final) { stopped = true; return message(t(final), e.code !== 4404); }
+    fails++;
+    $('lost') || document.body.append(h('div.lost', { id: 'lost' }));
+    $('lost').replaceChildren(t('lost'), ' ', fails > 4 ? h('button', { onclick: () => location.reload() }, t('reload')) : '');
+    retry = setTimeout(connect, Math.min(400 * 2 ** fails, 5000));
+  };
+}
+const wake = () => { if (!document.hidden && roomID && S && !stopped && ws?.readyState > 1) connect(); };
+document.addEventListener('visibilitychange', wake);
+window.addEventListener('online', wake);
+window.addEventListener('pageshow', wake);
+function send(type, more) {
+  if (ws?.readyState === 1) ws.send(JSON.stringify({ type, ...more }));
+  else toast(t('lost'));
+}
+
+// ---------- start page ----------
+function setLang(l) { store.set('lang', l); location.reload(); }
+const langs = () => h('span.langs', null, ['uk', 'ru'].map((l) => h('button.flat', { 'aria-pressed': String(l === LANG), onclick: () => setLang(l) }, l.toUpperCase())));
+const nameField = () => h('input', { id: 'name', maxlength: 20, value: store.get('name') || '', placeholder: t('yourName'), 'aria-label': t('yourName'), autocomplete: 'nickname' });
+function takeName() {
+  const v = $('name').value.trim();
+  if (!v) { $('name').focus(); return false; }
+  store.set('name', v);
+  return true;
+}
+function message(text, canReturn) {
+  $('lost')?.remove();
+  document.body.classList.remove('in-room');
+  $('main').replaceChildren(h('section.box', null, h('h1', null, text),
+    canReturn ? h('button.big', { onclick: () => location.reload() }, t('again')) : '',
+    h('button.big', { onclick: () => { location.href = '/'; } }, t('toStart'))));
+}
+function startPage() {
+  $('top').replaceChildren(home ? h('a.flat', { href: home }, '← ' + t('allGames')) : '', h('span.grow'), langs());
+  const create = async () => {
+    if (!takeName()) return;
+    const r = await fetch('/api/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: store.get('settings') || '{}' }).catch(() => null);
+    if (r?.ok) location.href = '/r/' + (await r.json()).room;
+    else toast(r?.status === 503 ? t('roomFull') : TEXT[LANG].err.action);
+  };
+  const enter = () => {
+    const code = ($('code').value.trim().toLowerCase().match(/([a-z0-9]{6})\/?$/) || [])[1];
+    if (code && takeName()) location.href = '/r/' + code;
+  };
+  $('main').replaceChildren(h('section.box', null, h('h1', null, t('title')), h('p', null, t('intro')),
+    nameField(), h('button.big.go', { onclick: create }, t('create')),
+    h('p.dim', null, t('haveCode')),
+    h('div.row', null, h('input', { id: 'code', 'aria-label': t('haveCode'), autocapitalize: 'none', autocomplete: 'off', onkeydown: (e) => e.key === 'Enter' && enter() }), h('button', { onclick: enter }, t('join')))));
+}
+function askName() {
+  $('top').replaceChildren(h('span.grow'), langs());
+  const go = () => takeName() && enterRoom();
+  $('main').replaceChildren(h('section.box', null, h('h1', null, t('title')), nameField(), h('button.big.go', { onclick: go }, t('join'))));
+  $('name').onkeydown = (e) => e.key === 'Enter' && go();
+  $('name').focus();
+}
+
+// ---------- room ----------
+function enterRoom() {
+  document.body.classList.add('in-room');
+  $('main').replaceChildren(
+    h('aside.team.red', { id: 'red' }), h('section', { id: 'center' }, h('div', { id: 'bar' }), h('div', { id: 'board' }), h('div', { id: 'lobby' }), h('div', { id: 'hostbar' })),
+    h('aside.team.blue', { id: 'blue' }), h('footer', { id: 'watchers' }));
+  connect();
+}
+
+function render(old) {
+  $('lost')?.remove();
+  sounds(old);
+  paint('top', [S.room, me().name, muted, !!S.game, S.wins], () => [
+    home ? h('a.flat', { href: home, title: t('allGames') }, '←') : '',
+    h('button.flat', { onclick: copyLink, title: t('copy') }, '🔗 ', h('b', null, S.room)),
+    h('span.wins', { title: t('score') }, h('b.r', null, S.wins.red), ' : ', h('b.b', null, S.wins.blue)),
+    h('span.grow'),
+    S.game ? h('button.flat', { onclick: showHistory, title: t('history'), 'aria-label': t('history') }, '☰') : '',
+    h('button.flat', { onclick: () => { muted = !muted; store.set('muted', muted ? '1' : '0'); render(S); }, title: t('sound'), 'aria-label': t('sound') }, muted ? '🔇' : '🔊'),
+    h('button.flat', { onclick: rename, title: t('rename') }, '✎ ', me().name),
+    langs()]);
+  for (const team of ['red', 'blue']) teamPanel(team);
+  watchers();
+  bar();
+  board();
+  lobby();
+  hostBar();
+  tick();
+}
+
+function sounds(old) {
+  if (!old?.game || !S.game) return;
+  const a = old.game, b = S.game;
+  if (b.log.length > a.log.length) {
+    const kind = b.log.at(-1).kind;
+    if (kind === 'win') beep([523, 0, 0.2], [659, 0.15, 0.2], [784, 0.3, 0.4]);
+    else if (b.log.slice(a.log.length).some((e) => e.kind === 'hint')) beep([660, 0], [880, 0.12, 0.25]);
+    else if (b.log.slice(a.log.length).some((e) => e.kind === 'open')) beep([330, 0, 0.18]);
+  } else if (Object.keys(b.picks).length > Object.keys(a.picks).length) beep([520, 0, 0.04, 0.04]);
+}
+
+async function copyLink() {
+  const link = location.origin + '/r/' + S.room;
+  try { await navigator.clipboard.writeText(link); toast(t('copied')); } catch { prompt(t('copy'), link); }
+}
+function rename() {
+  const v = prompt(t('yourName'), me().name)?.trim();
+  if (v) { store.set('name', v.slice(0, 20)); send('name', { name: v }); }
+}
+
+function playerRow(p) {
+  const tools = isHost() && p.id !== S.you;
+  return h('div.player', { class: (p.online ? '' : 'away ') + (p.id === S.you ? 'self' : ''), title: p.online ? null : t('away') },
+    dot(p.id), h('span.name', null, p.name),
+    p.id === S.host ? h('span', { title: t('host') }, '★') : '',
+    p.saw && !p.captain ? h('span', { title: t('saw') }, '👁') : '',
+    tools ? h('span.tools', null,
+      h('button.flat', { title: t('giveHost'), 'aria-label': t('giveHost'), onclick: () => send('host', { player: p.id }) }, '★'),
+      h('button.flat', { title: t('kick'), 'aria-label': t('kick'), onclick: () => confirm(t('sureKick', p.name)) && send('kick', { player: p.id }) }, '✕')) : '');
+}
+
+function teamPanel(team) {
+  const g = S.game, mine = me(), list = S.players.filter((p) => p.team === team), cap = list.find((p) => p.captain);
+  const active = running() && g.turn === team;
+  $(team).classList.toggle('active', !!active);
+  $(team).classList.toggle('won', g?.winner === team);
+  const free = !running() || !mine.team || mine.team === team;
+  const canLead = free && (!cap || !cap.online) && !(mine.team === team && mine.captain);
+  const hints = (g?.log || []).filter((e) => e.kind === 'hint' && e.team === team);
+  paint(team, [list, S.you, S.host, canLead, free, g?.left[team], hints, active], () => [
+    h('div.team-head', null, h('h2', null, t(team)), g ? h('span.left', null, g.left[team]) : ''),
+    h('div.seat', null, cap ? [h('span.crown', { title: t('captain') }, '♛'), playerRow(cap)] : h('span.dim', null, canLead ? '' : t('noCaptain')),
+      canLead ? h('button.join', { onclick: () => send('captain', { team }) }, t('beCaptain')) : ''),
+    h('div.players', null, list.filter((p) => !p.captain).map(playerRow),
+      free && (mine.team !== team || mine.captain && !running()) ? h('button.join', { onclick: () => send('team', { team }) }, t('bePlayer')) : ''),
+    h('div.clock', { 'data-clock': active ? '1' : null }),
+    h('div.hints', null, hints.map((e) => h('div', null, e.hint.text, ' ', h('b', null, num(e.hint.number)))))]);
+}
+const num = (n) => (n < 0 ? '∞' : String(n));
+
+function watchers() {
+  const list = S.players.filter((p) => !p.team);
+  paint('watchers', [list, S.you, S.host], () => [h('span.dim', null, t('watchers') + ':'), list.length ? list.map(playerRow) : h('span.dim', null, t('nobody')),
+    me().team ? h('button.join', { onclick: () => send('team', { team: '' }) }, t('toWatchers')) : '']);
+}
+
+// ---------- the turn ----------
+const barClock = () => h('span.clock', { 'data-clock': '1' }); // for narrow screens, where the teams are below the field
+function bar() {
+  const g = S.game, m = me();
+  if (!g) return paint('bar', null, () => '');
+  $('bar').className = g.winner || g.turn;
+  if (g.winner) return paint('bar', ['won', g.winner], () => h('strong.won', null, t('won_' + g.winner)));
+  if (g.paused) return paint('bar', 'paused', () => h('strong', null, '⏸ ' + t('paused')));
+  const mine = m.team === g.turn;
+  if (!g.hint) {
+    if (!mine || !m.captain) return paint('bar', ['wait', g.turn], () => [h('strong', null, t(g.turn)), h('span', null, t('capThinks')), barClock()]);
+    const word = S.settings.hintMode === 'word';
+    return paint('bar', ['hint', g.log.length, word], () => {
+      const input = h('input.hint', { maxlength: 60, placeholder: t(word ? 'hintPlace1' : 'hintPlace2'), 'aria-label': t('yourHint'), autocomplete: 'off', enterkeyhint: 'send' });
+      const count = h('select', { 'aria-label': t('number') }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, -1].map((n) => h('option', { value: n }, num(n))));
+      const go = () => { if (input.value.trim()) send('hint', { text: input.value, number: Number(count.value) }); else input.focus(); };
+      input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+      return [h('strong', null, t('yourHint')), h('div.row', null, input, count, h('button.go', { onclick: go }, t('send'))), barClock()];
+    });
+  }
+  const canPick = mine && !m.captain && !m.saw;
+  const pass = Object.entries(g.picks).filter(([, c]) => c === -1).map(([p]) => p);
+  paint('bar', ['guess', g.hint, g.guesses, canPick, pass, g.agreed === -1, g.agreed !== null, S.players.map((p) => p.name)], () => [
+    h('div.now', null, h('span.word', null, g.hint.text), h('span.count', null, num(g.hint.number))),
+    h('span', null, g.agreed !== null ? t('agreeing') : canPick ? t('yourGuess') : t('teamGuesses'), ' · ', g.guesses < 0 ? t('noLimit') : t('left', g.guesses)),
+    h('button.pass', { disabled: !canPick, class: g.agreed === -1 ? 'agreed' : '', onclick: () => send('pick', { card: -1 }) }, t('endTurn'), ' ', pass.map(dot)), barClock()]);
+}
+
+// A long word can break near its middle: after a vowel and before a consonant.
+function breakable(word) {
+  if (word.length < 9) return word;
+  const vowel = /[аеёиоуыэюяіїєaeiouy]/i;
+  let best = 0;
+  for (let i = 3; i <= word.length - 3; i++) {
+    if (vowel.test(word[i - 1]) && !vowel.test(word[i]) && !/[ьъй'’-]/i.test(word[i]) && Math.abs(i - word.length / 2) < Math.abs(best - word.length / 2)) best = i;
+  }
+  return best ? word.slice(0, best) + '\u00ad' + word.slice(best) : word;
+}
+// The width of a word relative to the font size, measured with the real font.
+const pen = document.createElement('canvas').getContext('2d'), widths = new Map();
+function width(word) {
+  if (!widths.has(word)) {
+    pen.font = `800 100px ${getComputedStyle(document.body).fontFamily}`;
+    widths.set(word, Math.max(1.5, pen.measureText(word.toUpperCase()).width / 100));
+  }
+  return widths.get(word);
+}
+const SIGN = { red: '◆', blue: '●', black: '✖', neutral: '–' };
+function picture(path) {
+  let tries = 0;
+  const img = h('img', { src: '/pics/' + path, alt: '', draggable: 'false' });
+  img.onerror = () => { if (++tries < 4) setTimeout(() => { img.src = `/pics/${path}?${tries}`; }, 1500 * tries); }; // a proxy can limit many requests at once
+  return img;
+}
+let held = false;
+function board() {
+  const g = S.game;
+  $('board').hidden = !g;
+  if (!g) return;
+  const m = me(), canPick = !g.winner && !g.paused && g.hint && m.team === g.turn && !m.captain && !m.saw;
+  $('board').className = (canPick ? 'can-pick ' : '') + (g.paused ? 'is-paused ' : '') + (g.key ? 'key ' : '') + (g.winner ? 'over ' : '') + (g.cards[0].image ? 'pics' : '');
+  $('board').style.setProperty('--cols', g.cols);
+  $('board').style.setProperty('--rows', g.rows);
+  paint('board', [g.cards, g.picks, g.agreed, canPick, S.players.map((p) => p.name)], () => g.cards.map((c, i) => {
+    const picks = Object.entries(g.picks).filter(([, x]) => x === i).map(([p]) => p);
+    const parts = (c.text || '').split(/[\s-]+/).map(breakable);
+    const whole = Math.max(...parts.map((w) => width(w.replace('\u00ad', ''))));
+    const piece = Math.max(...parts.flatMap((w) => w.split('\u00ad').map((x, k, a) => width(k < a.length - 1 ? x + '-' : x))));
+    return h('button.card', {
+      class: [c.color, c.open ? 'open' : '', c.image ? 'pic' : '', g.agreed === i ? 'agreed' : '', picks.includes(S.you) ? 'mine' : ''].join(' '),
+      '--whole': whole, '--piece': piece, '--lines': Math.max(1, parts.length), 'aria-label': (c.text || t('picture', i + 1)) + (c.color ? ', ' + c.color : ''), 'data-i': i,
+      onclick: () => { if (held) { held = false; return; } if (canPick && !c.open) send('pick', { card: i }); },
+    }, c.image ? picture(c.image) : h('span.text', null, (c.text || '').split(/(\s+|-)/).map(breakable).join('')),
+    c.color ? h('span.sign', null, SIGN[c.color]) : '', picks.length ? h('span.picks', null, picks.map(dot)) : '');
+  }));
+}
+// Hold a picture to see it large.
+let holdTimer;
+document.addEventListener('pointerdown', (e) => {
+  held = false;
+  const img = e.target.closest?.('.card.pic')?.querySelector('img');
+  if (img) holdTimer = setTimeout(() => { held = true; $('zoom').replaceChildren(h('img', { src: img.src, alt: '' })); $('zoom').hidden = false; }, 300);
+});
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { clearTimeout(holdTimer); $('zoom').hidden = true; });
+document.addEventListener('contextmenu', (e) => { if (e.target.closest?.('.card.pic, #zoom')) e.preventDefault(); });
+
+// ---------- settings ----------
+function change(patch, own) {
+  const next = { ...S.settings, ...patch };
+  store.set('settings', JSON.stringify({ ...next, ownWords: own ?? store.get('own') ?? '' }));
+  send('settings', { settings: { ...next, ownWords: own ?? '' }, keepOwn: own === undefined });
+}
+const counts = (s) => (s.autoCards ? [Math.max(1, Math.floor(s.rows * s.cols * 8 / 25)), 1, 1] : [s.base, s.extra, s.black]);
+
+const unfolded = {}; // what the user opened or closed stays so when the part is painted again
+function lobby() {
+  const s = S.settings, host = isHost();
+  $('lobby').hidden = !!running();
+  if (running()) { delete unfolded.settings; return paint('lobby', null, () => ''); }
+  const present = (team) => S.players.filter((p) => p.team === team && p.online);
+  const ready = ['red', 'blue'].every((c) => present(c).some((p) => p.captain) && present(c).some((p) => !p.captain));
+  paint('lobby', [s, host, player(S.host)?.name, S.own, S.pool, ready, !!S.game, sets.length], () => {
+    const [base, extra, black] = counts(s), all = s.rows * s.cols;
+    const off = !host;
+    const choice = (name, value, label) => h('button.choice', { disabled: off, 'aria-pressed': String(s[name] === value), onclick: () => change({ [name]: value }) }, label);
+    const check = (name, label) => h('label.check', null, h('input', { type: 'checkbox', disabled: off, checked: s[name], onchange: (e) => change({ [name]: e.target.checked }) }), label);
+    const number = (name, label, max, min = 0) => h('label.number', null, h('input', { type: 'number', inputmode: 'numeric', min, max, disabled: off, value: s[name],
+      onchange: (e) => { const v = Math.round(Number(e.target.value)); if (v >= min && v <= max) change({ [name]: v }); else e.target.value = s[name]; } }), label);
+    const size = (r, c) => h('button.choice', { disabled: off, 'aria-pressed': String(s.rows === r && s.cols === c), onclick: () => change({ rows: r, cols: c }) }, `${r} × ${c}`);
+    const kind = (k) => h('button.choice', { disabled: off, 'aria-pressed': String(s.kind === k), onclick: () => change({ kind: k, sets: sets.filter((x) => x.kind === k).slice(0, 1).map((x) => x.id) }) }, t(k));
+    const list = sets.filter((x) => x.kind === s.kind), groups = [...new Set(list.map((x) => x.lang || ''))];
+    groups.sort((a, b) => (b === LANG) - (a === LANG) || (a === '') - (b === ''));
+    const setBox = (x) => h('label.set', { title: x.kind === 'words' ? x.some.join(', ') : null },
+      h('input', { type: 'checkbox', disabled: off, checked: s.sets.includes(x.id), onchange: (e) => change({ sets: e.target.checked ? [...s.sets, x.id] : s.sets.filter((y) => y !== x.id) }) }),
+      h('span', null, x.name, x.adult ? h('b.adult', null, t('adult')) : ''), h('small', null, x.size));
+    return [
+      h('div.start', null, host ? h('button.big.go', { disabled: !ready, onclick: () => send('start') }, t(S.game ? 'nextGame' : 'start')) : h('p', null, t('waitHost', player(S.host)?.name)),
+        host ? h('button', { onclick: () => send('shuffle') }, '⤨ ' + t('shuffle')) : ''),
+      ready ? '' : h('p.dim', null, t('needs')),
+      h('details.settings', { open: unfolded.settings ?? !S.game, ontoggle: (e) => { unfolded.settings = e.target.open; } }, h('summary', null, t('settings')),
+        off ? h('p.dim', null, t('onlyHost', player(S.host)?.name)) : '',
+        h('fieldset', null, h('legend', null, t('cards')), h('div.row', null, kind('words'), kind('pictures')),
+          groups.map((g) => [s.kind === 'words' ? h('h3', null, TEXT[LANG].langs[g] || g) : '', h('div.sets', null, list.filter((x) => (x.lang || '') === g).map(setBox))]),
+          s.kind === 'words' ? h('details', { open: !!unfolded.own, ontoggle: (e) => { e.stopPropagation(); unfolded.own = e.target.open; } }, h('summary', null, t('ownWords'), S.own ? ` (${S.own})` : ''), host ? ownWords() : h('p.dim', null, t('ownCount', S.own))) : h('p.dim', null, t('zoomHelp')),
+          h('p', { class: S.pool < all ? 'bad' : 'dim' }, t('pool', S.pool))),
+        h('fieldset', null, h('legend', null, t('size')), h('div.row', null, size(5, 5), size(6, 6), number('rows', t('rows'), 8, 3), number('cols', t('cols'), 8, 3)),
+          check('autoCards', t('auto')),
+          s.autoCards ? '' : h('div.row', null, number('base', t('base'), 31, 1), number('extra', t('extra'), 20), number('black', t('black'), 20)),
+          h('p.mix', null, h('b.r', null, '◆ ' + (base + extra)), h('b.b', null, '● ' + base), h('b', null, '✖ ' + black), h('span.dim', null, t('neutral', all - 2 * base - extra - black)))),
+        h('fieldset', null, h('legend', null, t('hints')), h('div.row', null, choice('hintMode', 'word', t('hintWord')), choice('hintMode', 'text', t('hintText'))), check('limit', t('limit'))),
+        h('fieldset', null, h('legend', null, t('timer')), check('timer', t('timer')),
+          s.timer ? [h('div.row', null, number('firstTime', t('firstTime'), 1800), number('captainTime', t('captainTime'), 1800), number('teamTime', t('teamTime'), 1800), number('bonusTime', t('bonusTime'), 1800)), h('p.dim', null, t('zero'))] : ''))];
+  });
+}
+function ownWords() {
+  const area = h('textarea', { rows: 6, maxlength: 20000, 'aria-label': t('ownWords') });
+  area.value = S.own ? store.get('own') || '' : '';
+  return [h('p.dim', null, t('ownHelp')), area, h('button', { onclick: () => { store.set('own', area.value); change({}, area.value); } }, t('save'))];
+}
+
+function hostBar() {
+  const g = S.game, show = isHost() && running();
+  paint('hostbar', [show, g?.paused], () => (show ? [
+    h('button', { onclick: () => send('pause', { on: !g.paused }) }, g.paused ? '▶ ' + t('resume') : '⏸ ' + t('pause')),
+    g.paused ? '' : h('button', { onclick: () => confirm(t('sureSkip')) && send('skip') }, '⏭ ' + t('skip')),
+    h('button', { onclick: () => confirm(t('sureStop')) && send('stop') }, '⏹ ' + t('stop'))] : ''));
+}
+
+function showHistory() {
+  const g = S.game;
+  if (!g) return;
+  const face = (i) => g.cards[i].text || t('picture', i + 1);
+  const box = h('dialog', { onclick: (e) => e.target === box && box.close(), onclose: () => box.remove() }, h('h2', null, t('history')),
+    h('ol.log', null, g.log.map((e) => h('li', { class: e.team }, h('b', null, t(e.team)), ' ',
+      e.kind === 'hint' ? [h('q', null, e.hint.text), ' ', num(e.hint.number), h('small', null, ' ' + e.by)] : e.kind === 'open' ? [face(e.card), ' ', h('b', { class: 'sign-' + e.color }, SIGN[e.color])] : t('ev_' + e.kind)))),
+    h('button', { onclick: () => box.close() }, t('close')));
+  document.body.append(box);
+  box.showModal();
+}
+
+// ---------- clock ----------
+let lastBeep = -1;
+function tick() {
+  const g = S?.game, passed = performance.now() - received;
+  const running_ = g && !g.winner && g.clockMs !== null;
+  const ms = running_ ? Math.max(0, g.clockMs - (g.paused ? 0 : passed)) : 0, sec = Math.ceil(ms / 1000);
+  for (const e of document.querySelectorAll('.clock')) {
+    const on = running_ && e.dataset.clock;
+    e.textContent = on ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '';
+    e.classList.toggle('late', !!on && sec <= 10);
+  }
+  if (running_ && !g.paused && sec <= 5 && sec > 0 && sec !== lastBeep && me()?.team === g.turn) beep([740, 0, 0.06]);
+  lastBeep = sec;
+}
+setInterval(tick, 200);
+
+(async () => {
+  try { ({ sets, home } = await (await fetch('/api/sets')).json()); } catch { /* the lists stay empty */ }
+  if (!roomID) startPage();
+  else if (store.get('name')) enterRoom();
+  else askName();
+})();

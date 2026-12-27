@@ -1,0 +1,1 @@
+{"name": "codenames-teams-e2e", "private": true, "scripts": {"test": "node game.js"}, "dependencies": {"playwright": "1.57.0"}}

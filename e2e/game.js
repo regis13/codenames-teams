@@ -1,0 +1,135 @@
+// Plays a game in real browsers: BASE=http://127.0.0.1:8080 node game.js  (SHOTS=<dir> keeps screenshots)
+const { chromium, devices } = require(process.env.PLAYWRIGHT || 'playwright');
+const assert = require('node:assert/strict');
+const BASE = process.env.BASE || 'http://127.0.0.1:8080';
+const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined, args: ['--no-sandbox'] });
+  const problems = [];
+  const open = async (name, lang, options) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: lang, ...options });
+    await context.addInitScript((n) => { if (!localStorage.getItem('cn-name') && n) localStorage.setItem('cn-name', n); }, name);
+    const p = await context.newPage();
+    p.setDefaultTimeout(6000);
+    p.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
+    p.on('console', (m) => { if (m.type() === 'error') problems.push(`${name}: ${m.text()}`); });
+    p.on('dialog', (d) => d.accept());
+    return p;
+  };
+  const phone = { ...devices['iPhone 13'] };
+  delete phone.defaultBrowserType;
+
+  // the host makes a room
+  const host = await open('', 'uk-UA');
+  await host.goto(BASE);
+  await shot(host, '01-start');
+  await host.fill('#name', 'Оля');
+  await host.click('text=Створити гру');
+  await host.waitForURL(/\/r\/[a-z0-9]{6}$/);
+  const link = host.url();
+
+  // the others come with the link
+  const [red1, red2, blueCap, blue1] = await Promise.all([open('Ігор', 'uk-UA'), open('', 'ru-RU', phone), open('Алесь', 'be-BY'), open('Марк', 'ru-RU')]);
+  await Promise.all([red1, red2, blueCap, blue1].map((p) => p.goto(link)));
+  await red2.fill('#name', 'Света');
+  await red2.click('text=Войти');
+  await host.click('#red >> text=Стати капітаном');
+  await blueCap.click('#blue >> text=Стать капитаном');
+  await red1.click('#red >> text=Стати гравцем');
+  await red2.click('#red >> text=Стать игроком');
+  assert.equal(await host.locator('.start .go').isDisabled(), true, 'blue has no player yet');
+  await blue1.click('#red >> text=Стать игроком');
+  await blue1.click('#blue >> text=Стать игроком'); // teams are free before the start
+  await host.waitForSelector('.start .go:not([disabled])');
+
+  // settings
+  assert.equal(await red1.locator('.settings input:not([disabled])').count(), 0, 'only the host changes the settings');
+  await host.click('.settings >> text=6 × 6');
+  await host.click('text=Текст + число');
+  await red1.waitForSelector('.choice[aria-pressed=true]:has-text("6 × 6")');
+  await shot(host, '02-lobby');
+  await shot(red2, '03-lobby-phone');
+  await host.click('.settings >> text=5 × 5');
+
+  // the game; the first team is random
+  await host.click('.start .go');
+  await host.waitForSelector('#board .card');
+  assert.equal(await red1.locator('#board .card').count(), 25);
+  assert.equal(await red1.locator('#board .card.red, #board .card.blue, #board .card.black').count(), 0, 'players do not see the key');
+  assert.equal(await host.locator('#board .card.black').count(), 1);
+  if (await host.locator('#red.active').count() === 0) {
+    await blueCap.fill('#bar .hint', 'перша підказка');
+    await blueCap.click('#bar .go');
+    await blue1.waitForSelector('#board.can-pick');
+    await blue1.click('#bar .pass');
+    await host.waitForSelector('#red.active');
+  }
+  await shot(host, '04-captain');
+  const index = (sel) => host.$$eval(sel, (a) => a.map((e) => Number(e.dataset.i)));
+  const red = await index('#board .card.red:not(.open)');
+  await host.fill('#bar .hint', 'зимовий вечір');
+  await blue1.click('#blue .name'); // a click of another player must not disturb the field of the captain
+  assert.equal(await host.inputValue('#bar .hint'), 'зимовий вечір');
+  await host.selectOption('#bar select', '1');
+  await host.click('#bar .go');
+  await red1.waitForSelector('#board.can-pick');
+  await shot(red2, '05-guess-phone');
+  for (const p of [red1, red2]) {
+    const cut = await p.$$eval('.card .text', (a) => a.filter((x) => x.scrollWidth > x.parentElement.clientWidth || x.offsetHeight > x.parentElement.clientHeight).map((x) => x.textContent));
+    assert.deepEqual(cut, [], 'every word is completely visible');
+  }
+
+  const card = (p, i) => p.locator(`#board .card[data-i="${i}"]`);
+  await card(red1, red[0]).click();
+  await red2.waitForSelector(`#board .card[data-i="${red[0]}"] .picks .dot`);
+  await red1.waitForTimeout(1800);
+  assert.equal(await red1.locator('.card.open').count(), 0, 'one player can not open a card');
+  await card(red2, red[0]).click();
+  await red1.waitForSelector(`.card.agreed[data-i="${red[0]}"]`);
+  await shot(red1, '06-agreed');
+  await red1.waitForSelector(`.card.open.red[data-i="${red[0]}"]`);
+
+  // reload: the same player, the same team
+  await red1.reload();
+  await red1.waitForSelector('#board.can-pick');
+  await Promise.all([card(red1, red[1]).click(), card(red2, red[1]).click()]);
+  await host.waitForSelector('#blue.active'); // number + 1 guesses
+  await shot(blueCap, '07-blue-captain');
+
+  // the black card ends the game
+  await blueCap.fill('#bar .hint', 'ночь');
+  await blueCap.click('#bar .go');
+  await blue1.waitForSelector('#board.can-pick');
+  await card(blue1, (await index('#board .card.black'))[0]).click();
+  await red1.waitForSelector('#board.over');
+  assert.match(await blue1.innerText('#bar'), /Победили красные/);
+  assert.equal(await red1.locator('.card.blue').count() > 0, true, 'the key is visible at the end');
+  await shot(red2, '08-end-phone');
+  await red1.click('[title="Історія ходів"]');
+  await shot(red1, '09-history');
+  await red1.click('dialog >> text=Закрити');
+
+  // pictures
+  await host.click('.settings summary');
+  await host.click('.settings >> text=Картинки');
+  await host.waitForSelector('.choice[aria-pressed=true]:has-text("Картинки")');
+  await host.click('.start .go');
+  await red2.waitForSelector('.card.pic img');
+  await red2.waitForFunction(() => [...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth > 0));
+  await shot(host, '10-pictures-captain');
+  await shot(red2, '11-pictures-phone');
+  await host.click('text=⏸');
+  await red1.waitForSelector('#board.is-paused');
+
+  // kick
+  await host.locator('#blue .players .tools button[title="Видалити з кімнати"]').first().click({ force: true });
+  await blue1.waitForSelector('text=Ведущий удалил вас');
+
+  const gone = await open('Х', 'uk-UA');
+  await gone.goto(BASE + '/r/zzzzzz');
+  await gone.waitForSelector('text=Такої кімнати вже немає');
+  assert.deepEqual(problems, []);
+  await browser.close();
+  console.log('the game works in the browser');
+})().catch((e) => { console.error(e); process.exit(1); });

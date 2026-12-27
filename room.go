@@ -1,0 +1,613 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const (
+	graceTime   = 5 * time.Second  // a reload of the page is not an absence
+	hostTime    = 30 * time.Second // an absent host loses the role
+	forgetTime  = 3 * time.Minute  // absent players leave the list when no game runs
+	roomTime    = 2 * time.Hour    // an empty room is removed
+	maxPlayers  = 40
+	maxConns    = 6 // browser tabs per player
+	maxName     = 20
+	sendBacklog = 16
+)
+
+type conn struct {
+	out    chan []byte
+	kicked bool
+	closed bool
+}
+
+type Player struct {
+	ID, Name string
+	Team     Color
+	token    string
+	conns    map[*conn]bool
+	gone     time.Time // when the last connection ended
+}
+
+func (p *Player) online(now time.Time) bool { return len(p.conns) > 0 || now.Sub(p.gone) < graceTime }
+
+type Room struct {
+	id  string
+	lib *Library
+	now func() time.Time
+
+	mu       sync.Mutex
+	players  []*Player // in the order of arrival
+	number   int
+	host     string
+	captain  map[Color]string
+	settings Settings
+	game     *Game
+	bound    map[string]Color // the team of each player in the present game
+	used     map[string]bool  // cards of earlier games
+	wins     map[Color]int
+	empty    time.Time
+	timer    *time.Timer
+}
+
+var (
+	errHost    = errors.New("host")
+	errLocked  = errors.New("locked")
+	errSeat    = errors.New("seat")
+	errSaw     = errors.New("saw")
+	errCaptain = errors.New("need-captain")
+	errPlayers = errors.New("need-players")
+	errFew     = errors.New("few-cards")
+	errFull    = errors.New("full")
+	errAction  = errors.New("action")
+)
+
+func newRoom(id string, lib *Library, settings Settings, now func() time.Time) *Room {
+	return &Room{id: id, lib: lib, now: now, settings: settings, captain: map[Color]string{}, bound: map[string]Color{},
+		used: map[string]bool{}, wins: map[Color]int{Red: 0, Blue: 0}, empty: now()}
+}
+
+func (r *Room) player(id string) *Player {
+	for _, p := range r.players {
+		if p.ID == id {
+			return p
+		}
+	}
+	return nil
+}
+
+func (r *Room) running() bool { return r.game != nil && !r.game.over() }
+
+func cleanName(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) && c != '\u200d' {
+			return -1
+		}
+		return c
+	}, s)), " ")
+	if n := []rune(s); len(n) > maxName {
+		s = strings.TrimSpace(string(n[:maxName]))
+	}
+	return s
+}
+
+// setName gives the name to the player; a second player with the same name gets a number.
+func (r *Room) setName(p *Player, name string) {
+	name = cleanName(name)
+	if name == "" {
+		name = "Player " + strings.TrimPrefix(p.ID, "p")
+	}
+	free := func(n string) bool {
+		for _, o := range r.players {
+			if o != p && strings.EqualFold(o.Name, n) {
+				return false
+			}
+		}
+		return true
+	}
+	p.Name = name
+	for i := 2; !free(p.Name); i++ {
+		p.Name = fmt.Sprintf("%s %d", name, i)
+	}
+}
+
+// connect adds a connection. The same browser (token) stays the same player.
+func (r *Room) connect(token, name string) (*Player, *conn, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var p *Player
+	for _, o := range r.players {
+		if o.token == token {
+			p = o
+		}
+	}
+	if p == nil {
+		if len(r.players) >= maxPlayers {
+			return nil, nil, errFull
+		}
+		r.number++
+		p = &Player{ID: fmt.Sprintf("p%d", r.number), token: token, conns: map[*conn]bool{}}
+		r.players = append(r.players, p)
+		r.setName(p, name)
+	}
+	if len(p.conns) >= maxConns {
+		return nil, nil, errFull
+	}
+	c := &conn{out: make(chan []byte, sendBacklog)}
+	p.conns[c] = true
+	if r.player(r.host) == nil {
+		r.host = p.ID
+	}
+	r.changed()
+	return p, c, nil
+}
+
+func (r *Room) disconnect(p *Player, c *conn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.drop(p, c)
+	r.changed()
+}
+
+func (r *Room) drop(p *Player, c *conn) {
+	if !c.closed {
+		c.closed = true
+		close(c.out)
+	}
+	if p.conns[c] {
+		delete(p.conns, c)
+		p.gone = r.now()
+	}
+}
+
+// guessers are the present players of the team whose picks count.
+func (r *Room) guessers(team Color) []string {
+	var ids []string
+	for _, p := range r.players {
+		if p.Team == team && r.captain[team] != p.ID && p.online(r.now()) && !(r.running() && r.game.saw[p.ID]) {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids
+}
+
+// changed brings the game up to date, sends the state to everyone and sets the next alarm.
+func (r *Room) changed() {
+	now := r.now()
+	present := false
+	for _, p := range r.players {
+		present = present || len(p.conns) > 0
+	}
+	if present {
+		r.empty = time.Time{}
+	} else if r.empty.IsZero() {
+		r.empty = now
+	}
+	if h := r.player(r.host); h == nil || len(h.conns) == 0 && now.Sub(h.gone) >= hostTime {
+		for _, p := range r.players {
+			if len(p.conns) > 0 {
+				r.host = p.ID
+				break
+			}
+		}
+	}
+	if g := r.game; g != nil {
+		for {
+			g.agree(r.guessers(g.turn), now)
+			if !g.advance(now) {
+				break
+			}
+			if g.over() {
+				r.wins[g.winner]++
+			}
+		}
+	}
+	for _, p := range r.players {
+		if len(p.conns) == 0 {
+			continue
+		}
+		msg := r.state(p, now)
+		for c := range p.conns {
+			select {
+			case c.out <- msg:
+			default:
+				r.drop(p, c) // too slow; the browser connects again
+			}
+		}
+	}
+	r.arm(now)
+}
+
+func (r *Room) arm(now time.Time) {
+	var next time.Time
+	soonest := func(t time.Time) {
+		if t.After(now) && (next.IsZero() || t.Before(next)) {
+			next = t
+		}
+	}
+	if r.game != nil {
+		soonest(r.game.next())
+	}
+	if r.empty.IsZero() {
+		for _, p := range r.players {
+			if len(p.conns) == 0 {
+				soonest(p.gone.Add(graceTime))
+				if p.ID == r.host {
+					soonest(p.gone.Add(hostTime))
+				}
+			}
+		}
+	}
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	if !next.IsZero() {
+		r.timer = time.AfterFunc(next.Sub(now)+time.Millisecond, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.changed()
+		})
+	}
+}
+
+// sweep removes players who left and reports whether the room itself is old.
+func (r *Room) sweep() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	if !r.empty.IsZero() && now.Sub(r.empty) > roomTime {
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+		return true
+	}
+	if !r.running() && r.empty.IsZero() {
+		before := len(r.players)
+		for _, p := range append([]*Player(nil), r.players...) {
+			if len(p.conns) == 0 && now.Sub(p.gone) > forgetTime {
+				r.remove(p)
+			}
+		}
+		if len(r.players) != before {
+			r.changed()
+		}
+	}
+	return false
+}
+
+func (r *Room) remove(p *Player) {
+	for c := range p.conns {
+		c.kicked = true
+		r.drop(p, c)
+	}
+	for t, id := range r.captain {
+		if id == p.ID {
+			delete(r.captain, t)
+		}
+	}
+	for i, o := range r.players {
+		if o == p {
+			r.players = append(r.players[:i:i], r.players[i+1:]...)
+			break
+		}
+	}
+}
+
+type Action struct {
+	Type     string    `json:"type"`
+	Name     string    `json:"name"`
+	Team     Color     `json:"team"`
+	Player   string    `json:"player"`
+	Text     string    `json:"text"`
+	Number   int       `json:"number"`
+	Card     int       `json:"card"`
+	On       bool      `json:"on"`
+	Settings *Settings `json:"settings"`
+	KeepOwn  bool      `json:"keepOwn"` // the settings do not contain the own words; keep them
+}
+
+func (r *Room) do(p *Player, a Action) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.player(p.ID) != p {
+		return errAction
+	}
+	if err := r.act(p, a, r.now()); err != nil {
+		return err
+	}
+	r.changed()
+	return nil
+}
+
+func (r *Room) act(p *Player, a Action, now time.Time) error {
+	switch a.Type {
+	case "settings", "start", "stop", "shuffle", "pause", "skip", "host", "kick":
+		if p.ID != r.host {
+			return errHost
+		}
+	}
+	isCaptain := p.Team != "" && r.captain[p.Team] == p.ID
+	switch a.Type {
+	case "name":
+		r.setName(p, a.Name)
+	case "team":
+		return r.join(p, a.Team, false, now)
+	case "captain":
+		return r.join(p, a.Team, true, now)
+	case "settings":
+		if r.running() {
+			return errLocked
+		}
+		if a.Settings == nil {
+			return errSettings
+		}
+		s := *a.Settings
+		if a.KeepOwn {
+			s.OwnWords = r.settings.OwnWords
+		}
+		if err := s.check(r.lib); err != nil {
+			return err
+		}
+		r.settings = s
+	case "start":
+		return r.start(now)
+	case "stop":
+		if r.game == nil {
+			return errPhase
+		}
+		r.game = nil
+	case "shuffle":
+		if r.running() {
+			return errLocked
+		}
+		r.shuffle(now)
+	case "pause":
+		if !r.running() {
+			return errPhase
+		}
+		r.game.setPause(a.On, now)
+	case "skip":
+		if !r.running() || r.game.paused() {
+			return errPhase
+		}
+		r.game.endTurn("skip", now)
+	case "host":
+		if o := r.player(a.Player); o == nil || !o.online(now) {
+			return errAction
+		}
+		r.host = a.Player
+	case "kick":
+		o := r.player(a.Player)
+		if o == nil || o == p {
+			return errAction
+		}
+		r.remove(o)
+	case "hint":
+		if r.game == nil {
+			return errPhase
+		}
+		if !isCaptain {
+			return errTurn
+		}
+		return r.game.giveHint(p.Team, a.Text, a.Number, p.Name, now)
+	case "pick":
+		if r.game == nil {
+			return errPhase
+		}
+		if r.game.saw[p.ID] {
+			return errSaw
+		}
+		if p.Team == "" || isCaptain {
+			return errTurn
+		}
+		return r.game.pick(p.ID, p.Team, a.Card)
+	default:
+		return errAction
+	}
+	return nil
+}
+
+// join puts the player into a team, as a captain or as a guesser. "" = spectator.
+// During a game a player keeps the team; a player without a team can select one.
+func (r *Room) join(p *Player, team Color, captain bool, now time.Time) error {
+	if team != Red && team != Blue && (team != "" || captain) {
+		return errAction
+	}
+	if r.running() {
+		if old := r.bound[p.ID]; old != "" && team != "" && team != old {
+			return errLocked
+		}
+	}
+	if captain {
+		if c := r.player(r.captain[team]); c != nil && c != p && c.online(now) {
+			return errSeat
+		}
+	}
+	for t, id := range r.captain {
+		if id == p.ID {
+			delete(r.captain, t)
+		}
+	}
+	p.Team = team
+	if captain {
+		r.captain[team] = p.ID
+	}
+	if r.running() {
+		if team != "" {
+			r.bound[p.ID] = team
+		}
+		if captain {
+			r.game.saw[p.ID] = true
+		}
+	}
+	return nil
+}
+
+func (r *Room) shuffle(now time.Time) {
+	var in []*Player
+	for _, p := range r.players {
+		if p.Team != "" && p.online(now) {
+			in = append(in, p)
+		}
+	}
+	if len(in) == 0 {
+		for _, p := range r.players {
+			if p.online(now) {
+				in = append(in, p)
+			}
+		}
+	}
+	rand.Shuffle(len(in), func(i, j int) { in[i], in[j] = in[j], in[i] })
+	for _, p := range r.players {
+		p.Team = ""
+	}
+	r.captain = map[Color]string{}
+	teams := []Color{Red, Blue}
+	if rand.IntN(2) == 0 {
+		teams = []Color{Blue, Red}
+	}
+	for i, p := range in {
+		p.Team = teams[i%2]
+		if i < 2 {
+			r.captain[p.Team] = p.ID
+		}
+	}
+}
+
+func (r *Room) start(now time.Time) error {
+	if r.running() {
+		return errLocked
+	}
+	for _, t := range []Color{Red, Blue} {
+		if c := r.player(r.captain[t]); c == nil || !c.online(now) {
+			return errCaptain
+		}
+	}
+	if len(r.guessers(Red)) == 0 || len(r.guessers(Blue)) == 0 {
+		return errPlayers
+	}
+	n := r.settings.Rows * r.settings.Cols
+	pool := r.lib.pool(r.settings)
+	if len(pool) < n {
+		return errFew
+	}
+	key := func(c Card) string { return c.Image + "|" + normalize(c.Text) }
+	var fresh []Card
+	for _, c := range pool {
+		if !r.used[key(c)] {
+			fresh = append(fresh, c)
+		}
+	}
+	if len(fresh) < n {
+		r.used, fresh = map[string]bool{}, pool
+	}
+	rand.Shuffle(len(fresh), func(i, j int) { fresh[i], fresh[j] = fresh[j], fresh[i] })
+	cards := append([]Card(nil), fresh[:n]...)
+	for _, c := range cards {
+		r.used[key(c)] = true
+	}
+	r.game = newGame(r.settings, cards, now)
+	r.bound = map[string]Color{}
+	for _, p := range r.players {
+		if p.Team != "" {
+			r.bound[p.ID] = p.Team
+		}
+	}
+	for _, id := range r.captain {
+		r.game.saw[id] = true
+	}
+	return nil
+}
+
+type playerView struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Team    Color  `json:"team"`
+	Captain bool   `json:"captain,omitempty"`
+	Online  bool   `json:"online"`
+	Saw     bool   `json:"saw,omitempty"`
+}
+
+type gameView struct {
+	Cards   []Card         `json:"cards"`
+	Left    map[Color]int  `json:"left"`
+	Turn    Color          `json:"turn"`
+	Hint    *Hint          `json:"hint"`
+	Guesses int            `json:"guesses"`
+	Picks   map[string]int `json:"picks"`
+	Agreed  *int           `json:"agreed"`  // the card (or -1) with the running countdown
+	AgreeMs int64          `json:"agreeMs"` // rest of the countdown
+	ClockMs *int64         `json:"clockMs"` // rest of the turn, null = no limit
+	Paused  bool           `json:"paused"`
+	Winner  Color          `json:"winner"`
+	Log     []Event        `json:"log"`
+	Rows    int            `json:"rows"`
+	Cols    int            `json:"cols"`
+	Key     bool           `json:"key"` // this player sees all colors
+}
+
+type stateView struct {
+	Type     string        `json:"type"`
+	Room     string        `json:"room"`
+	You      string        `json:"you"`
+	Host     string        `json:"host"`
+	Players  []playerView  `json:"players"`
+	Settings Settings      `json:"settings"`
+	Own      int           `json:"own"`  // number of own words
+	Pool     int           `json:"pool"` // number of cards in the selected sets
+	Wins     map[Color]int `json:"wins"`
+	Game     *gameView     `json:"game"`
+}
+
+func (r *Room) state(p *Player, now time.Time) []byte {
+	v := stateView{Type: "state", Room: r.id, You: p.ID, Host: r.host, Settings: r.settings, Wins: r.wins,
+		Own: len(splitWords(r.settings.OwnWords)), Players: []playerView{}}
+	v.Settings.OwnWords = ""
+	if !r.running() {
+		v.Pool = len(r.lib.pool(r.settings))
+	}
+	for _, o := range r.players {
+		v.Players = append(v.Players, playerView{o.ID, o.Name, o.Team, o.Team != "" && r.captain[o.Team] == o.ID, o.online(now),
+			r.running() && r.game.saw[o.ID]})
+	}
+	if g := r.game; g != nil {
+		key := g.over() || p.Team != "" && r.captain[p.Team] == p.ID
+		w := &gameView{Cards: append([]Card(nil), g.cards...), Left: g.left, Turn: g.turn, Hint: g.hint, Guesses: g.guesses,
+			Picks: g.picks, Paused: g.paused(), Winner: g.winner, Log: g.log, Rows: g.set.Rows, Cols: g.set.Cols, Key: key}
+		if w.Log == nil {
+			w.Log = []Event{}
+		}
+		if !key {
+			for i := range w.Cards {
+				if !w.Cards[i].Open {
+					w.Cards[i].Color = ""
+				}
+			}
+		}
+		if g.pending != nil {
+			w.Agreed = &g.pending.target
+			w.AgreeMs = max(0, g.pending.at.Sub(now).Milliseconds())
+		}
+		if !g.deadline.IsZero() {
+			at := now
+			if g.paused() {
+				at = g.pausedAt
+			}
+			ms := max(0, g.deadline.Sub(at).Milliseconds())
+			w.ClockMs = &ms
+		}
+		v.Game = w
+	}
+	msg, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return msg
+}
