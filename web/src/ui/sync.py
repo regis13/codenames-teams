@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy the common look (ui/src) into a program: sync.py <directory>   (for example ../repos/words-editor/web/src/ui)
+"""Copy the common look (ui/src) into a program: sync.py <directory>   (for example web/src/ui)
 
 Change the look only here, never in a copy. The file VERSION holds the checksum of the copy; the CI of a program checks it:
   sync.py --check <directory>   (the script is part of the copy)
@@ -23,7 +23,7 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
         folder = pathlib.Path(sys.argv[2])
         if checksum(folder) != (folder / "VERSION").read_text().strip():
-            raise SystemExit("the common look was changed in the copy: change it in games-deploy/ui and copy it again")
+            raise SystemExit("the common look was changed in the copy: change it in the common package and copy it again")
         print("the copy is unchanged")
         return
     if len(sys.argv) != 2 or not (HERE / "src/theme.ts").exists():

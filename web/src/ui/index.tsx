@@ -24,7 +24,7 @@ function Frame({ children }: { children: ReactNode }) {
   return (
     <CacheProvider value={cache}>
       <ThemeProvider theme={theme}>
-        <CssBaseline />
+        <CssBaseline enableColorScheme />
         <LangScope lang={lang} setLang={setLang}>
           <ConfirmScope><ToastScope>{children}</ToastScope></ConfirmScope>
         </LangScope>

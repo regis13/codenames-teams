@@ -28,7 +28,7 @@ export function ConfirmScope({ children }: { children: ReactNode }) {
       <Dialog open={open} onClose={() => close(false)} fullWidth maxWidth="xs">
         <DialogTitle>{question?.title}</DialogTitle>
         {question?.text && <DialogContent>{question.text}</DialogContent>}
-        <DialogActions>
+        <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
           <Button variant="text" onClick={() => close(false)} autoFocus={question?.danger}>{lang === 'uk' ? 'Скасувати' : 'Отмена'}</Button>
           <Button color={question?.danger ? 'danger' : 'go'} onClick={() => close(true)} autoFocus={!question?.danger}>{question?.yes}</Button>
         </DialogActions>

@@ -28,7 +28,7 @@ export function TopBar({ home, title, children, user, langs = true }: Props) {
       {home && <Button variant="text" href={home} aria-label={lang === 'uk' ? 'Усі ігри' : 'Все игры'} sx={{ minWidth: 0 }}>
         ←<Box component="span" sx={{ display: { xs: 'none', sm: 'inline' }, ml: 0.75 }}>{lang === 'uk' ? 'Усі ігри' : 'Все игры'}</Box></Button>}
       {title && <Typography component="span" sx={{ fontWeight: 700, px: 1 }}>{title}</Typography>}
-      <Box sx={{ flex: '1 1 auto', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.5 }}>{children}</Box>
+      <Box sx={{ flex: '1 1 auto', display: { xs: children ? 'contents' : 'flex', sm: 'flex' }, flexWrap: 'wrap', alignItems: 'center', gap: 0.5 }}>{children}</Box>
       {langs && <LangSwitch />}
       {user}
     </Box>
