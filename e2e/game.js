@@ -131,6 +131,9 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   const first = host.locator('.settings label.number:has-text("перш") input');
   await first.fill('11');
   await first.press('Tab');
+  const captain = host.locator('.settings fieldset').last().locator('.number input').nth(1);
+  await captain.fill('11');
+  await captain.press('Tab');
   await host.click('.start .go');
   await red2.waitForSelector('.card.pic img');
   await red2.waitForFunction(() => [...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth > 0));
@@ -138,7 +141,18 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await shot(red2, '11-pictures-phone');
   // the time of the captain ends: ten seconds, five ticks, a horn, the turn of the other team
   for (const p of [host, red1]) await p.evaluate(() => { window.notes.length = 0; });
-  await host.waitForSelector('.clock.last', { timeout: 9000 });
+  // the last seconds and the message do not change the size of the page (no scrollbars that come and go), in both panels
+  const jumps = (p) => p.evaluate(async () => {
+    const seen = new Set(), d = document.documentElement, end = performance.now() + 21500;
+    while (performance.now() < end) {
+      if (document.querySelector('.clock.last') || !document.getElementById('flash').hidden)
+        seen.add([d.scrollWidth - d.clientWidth, d.scrollHeight, ...[...document.querySelectorAll('.team, .hints, #bar')].map((e) => e.scrollWidth - e.clientWidth)].join());
+      await new Promise(requestAnimationFrame);
+    }
+    return [...seen];
+  });
+  const measured = Promise.all([jumps(host), jumps(red2)]).then(([computer, phone]) => ({ computer, phone }));
+  await host.waitForSelector('.team .clock.last', { timeout: 9000 });
   await shot(host, '12-last-seconds');
   await host.waitForSelector('#flash:has-text("Час вийшов!")', { timeout: 9000 });
   await shot(host, '13-time-is-over');
@@ -148,6 +162,9 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
     assert.equal(notes.filter((n) => n === 'triangle 1319').length, 6, 'last ticks: ' + notes);
     assert.equal(notes.filter((n) => n.startsWith('sawtooth')).length, 2, 'horn: ' + notes);
   }
+  for (const [who, sizes] of Object.entries(await measured))
+    assert.equal(sizes.length, 1, `the page changes its size (${who}): ` + sizes.slice(0, 6).join(' | '));
+  assert.equal(await host.evaluate(() => document.documentElement.scrollHeight - innerHeight), 0, 'the page is higher than the window');
   await host.click('text=⏸');
   await red1.waitForSelector('#board.is-paused');
 
