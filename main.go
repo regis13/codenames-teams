@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path"
@@ -53,6 +54,7 @@ type Hub struct {
 	mu     sync.Mutex
 	rooms  map[string]*Room
 	making sync.Mutex // one new room at a time
+	proxy  bool       // trust X-Forwarded-For
 
 	count sync.Mutex
 	conns int
@@ -83,14 +85,29 @@ func (h *Hub) leave(address string) {
 	}
 }
 
-// address is the client as the nearest proxy saw it. Without a proxy a client can invent it; then only maxSockets helps.
-func address(r *http.Request) string {
-	if list := r.Header.Values("X-Forwarded-For"); len(list) > 0 {
-		all := strings.Split(list[len(list)-1], ",")
-		return strings.TrimSpace(all[len(all)-1])
-	}
+// address is the key for the connection limit: the IPv4 address or the /64 network of an IPv6 client.
+// Only behind a proxy that always adds the client to X-Forwarded-For the last entry of this header is used.
+func (h *Hub) address(r *http.Request) string {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return host
+	if list := r.Header.Values("X-Forwarded-For"); h.proxy && len(list) > 0 {
+		all := strings.Split(list[len(list)-1], ",")
+		if last := strings.TrimSpace(all[len(all)-1]); isAddress(last) {
+			host = last
+		}
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	if ip = ip.Unmap().WithZone(""); ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
+}
+
+func isAddress(s string) bool {
+	_, err := netip.ParseAddr(s)
+	return err == nil
 }
 
 func (h *Hub) room(id string) *Room {
@@ -261,7 +278,7 @@ func (h *Hub) socket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "open the page first", http.StatusForbidden)
 		return
 	}
-	from := address(r)
+	from := h.address(r)
 	if !h.enter(from) {
 		http.Error(w, "full", http.StatusServiceUnavailable) // the page tries again
 		return
@@ -400,7 +417,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	h := &Hub{lib: lib, rooms: map[string]*Room{}}
+	h := &Hub{lib: lib, rooms: map[string]*Room{}, proxy: os.Getenv("BEHIND_PROXY") == "1"}
 	go func() {
 		for range time.Tick(time.Minute) {
 			h.sweep()

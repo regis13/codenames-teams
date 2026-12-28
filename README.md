@@ -20,6 +20,7 @@ One small Go program, no database, no accounts. The page is in Ukrainian and Rus
 |---|---|
 | `DATA_DIRS` | directories with more card sets, separated by commas (in the image: `/data`) |
 | `HOME_URL` | optional address of the link "all games" |
+| `BEHIND_PROXY` | `1` = all connections come through a proxy that adds the client to `X-Forwarded-For`; the limit of 60 connections for one address uses it. Without a proxy do not set it: a client can invent the header |
 
 There is no login: protect a public server with a reverse proxy. The proxy must pass WebSocket connections and the `Host` header.
 Games are only in the memory: a restart ends them.

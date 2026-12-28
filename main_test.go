@@ -238,3 +238,27 @@ func TestSlowRequestEnds(t *testing.T) {
 		t.Fatal("the server waits for the body: ", err)
 	}
 }
+
+func TestAddress(t *testing.T) {
+	for _, c := range []struct {
+		proxy               bool
+		remote, header, key string
+	}{
+		{false, "192.0.2.1:5", "198.51.100.7", "192.0.2.1"}, // without a proxy the header is an invention of the client
+		{true, "192.0.2.1:5", "203.0.113.9, 198.51.100.7", "198.51.100.7"},
+		{true, "192.0.2.1:5", "nonsense", "192.0.2.1"},
+		{true, "192.0.2.1:5", "", "192.0.2.1"},
+		{true, "192.0.2.1:5", "::ffff:198.51.100.7", "198.51.100.7"},
+		{false, "[2001:db8:1:2:aaaa::1]:5", "", "2001:db8:1:2::/64"},
+		{true, "192.0.2.1:5", "2001:db8:1:2:bbbb::9", "2001:db8:1:2::/64"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = c.remote
+		if c.header != "" {
+			r.Header.Set("X-Forwarded-For", c.header)
+		}
+		if got := (&Hub{proxy: c.proxy}).address(r); got != c.key {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+}
