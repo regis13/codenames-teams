@@ -18,7 +18,7 @@ type Settings struct {
 	Kind        string   `json:"kind"` // words, pictures
 	Sets        []string `json:"sets"`
 	Levels      []string `json:"levels"`   // of the sets that have levels
-	Mix         string   `json:"mix"`      // easier, even, harder: the shares of the levels
+	Mix         string   `json:"mix"`      // natural, easier, even, harder: the shares of the levels
 	Themes      bool     `json:"themes"`   // few cards of one theme on a field
 	OwnWords    string   `json:"ownWords"` // one per line; used with kind "words" when it is not empty
 	Rows        int      `json:"rows"`
@@ -37,7 +37,7 @@ type Settings struct {
 }
 
 func defaultSettings(lib *Library) Settings {
-	s := Settings{Kind: "words", Levels: slices.Clone(levelNames), Mix: "even", Themes: true, Rows: 5, Cols: 5, AutoCards: true, Base: 8, Extra: 1, Black: 1, HintMode: "word", Limit: true,
+	s := Settings{Kind: "words", Levels: slices.Clone(levelNames), Mix: "natural", Themes: true, Rows: 5, Cols: 5, AutoCards: true, Base: 8, Extra: 1, Black: 1, HintMode: "word", Limit: true,
 		Timer: true, FirstTime: 120, CaptainTime: 60, TeamTime: 60, BonusTime: 15}
 	if set := lib.first("words"); set != nil {
 		s.Sets = []string{set.ID}

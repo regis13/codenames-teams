@@ -24,7 +24,7 @@ func testServer(t *testing.T) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := httptest.NewServer((&Hub{lib: lib, rooms: map[string]*Room{}}).handler())
+	s := httptest.NewServer((newHub(lib)).handler())
 	t.Cleanup(s.Close)
 	return s
 }
@@ -146,7 +146,7 @@ func TestSocket(t *testing.T) {
 
 func TestLimits(t *testing.T) {
 	lib := testLibrary(t, 60)
-	h := &Hub{lib: lib, rooms: map[string]*Room{}}
+	h := newHub(lib)
 	set := defaultSettings(lib)
 	used := h.create(set, "a")
 	p, c, _ := used.connect("a", "a")
@@ -204,7 +204,7 @@ func TestLimits(t *testing.T) {
 
 func TestEvictSparesNewRooms(t *testing.T) {
 	lib := testLibrary(t, 60)
-	h := &Hub{lib: lib, rooms: map[string]*Room{}}
+	h := newHub(lib)
 	set := defaultSettings(lib)
 	for i := range maxRooms - 1 { // clients with many addresses make rooms and enter each of them once
 		r := h.create(set, fmt.Sprint(i/10))
@@ -230,7 +230,7 @@ func TestEvictSparesNewRooms(t *testing.T) {
 
 func TestManyRoomsAtTheSameTime(t *testing.T) {
 	lib := testLibrary(t, 60)
-	h := &Hub{lib: lib, rooms: map[string]*Room{}}
+	h := newHub(lib)
 	set := defaultSettings(lib)
 	for i := range maxRooms {
 		h.create(set, fmt.Sprint(i/10))
@@ -247,7 +247,7 @@ func TestManyRoomsAtTheSameTime(t *testing.T) {
 }
 
 func TestSlowRequestEnds(t *testing.T) {
-	srv := newServer("", (&Hub{lib: testLibrary(t, 60), rooms: map[string]*Room{}}).handler())
+	srv := newServer("", (newHub(testLibrary(t, 60))).handler())
 	srv.ReadTimeout = time.Second
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -304,7 +304,7 @@ func TestAddress(t *testing.T) {
 }
 
 func TestSavedSettings(t *testing.T) {
-	hub := &Hub{lib: testLibrary(t, 60), rooms: map[string]*Room{}}
+	hub := newHub(testLibrary(t, 60))
 	s := httptest.NewServer(hub.handler())
 	defer s.Close()
 	settings := func(body string) Settings {
@@ -312,7 +312,7 @@ func TestSavedSettings(t *testing.T) {
 		return hub.rooms[createRoom(t, browser(), s.URL, body)].settings
 	}
 	first := settings("{}")
-	if len(first.Sets) != 1 || len(first.Levels) != 3 || first.Mix != "even" || !first.Themes {
+	if len(first.Sets) != 1 || len(first.Levels) != 3 || first.Mix != "natural" || !first.Themes {
 		t.Fatalf("%+v", first)
 	}
 	// saved by an earlier version, with a set that does not exist now: only this set is forgotten

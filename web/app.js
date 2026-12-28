@@ -84,7 +84,8 @@ function beep(...notes) {
 let S = null; // the last state of the server
 let confirmed = null; // the settings that the server has
 let received = 0; // performance.now() of this state
-let sets = [], home = '';
+let sets = [], home = '', lib = 0;
+async function readSets() { ({ sets, home, lib } = await (await fetch('/api/sets')).json()); }
 const roomID = (location.pathname.match(/^\/r\/([a-z0-9]+)$/) || [])[1];
 const me = () => S.players.find((p) => p.id === S.you);
 const player = (id) => S.players.find((p) => p.id === id);
@@ -111,6 +112,10 @@ function connect() {
     const old = S;
     S = m; confirmed = m.settings; received = performance.now();
     render(old);
+    if (m.lib !== lib) { // the words changed on the server
+      lib = m.lib;
+      readSets().then(() => { painted.delete($('setup')); if (S) lobby(); }, () => { lib = -1; });
+    }
   };
   socket.onclose = (e) => {
     if (socket !== ws) return;
@@ -376,6 +381,7 @@ document.addEventListener('contextmenu', (e) => { if (e.target.closest?.('.card.
 
 // ---------- settings ----------
 function change(patch, own) {
+  if (patch.levels?.length === 0) { painted.delete($('setup')); return lobby(); } // two fast clicks: one level must stay
   S.settings = { ...S.settings, ...patch }; // the next change can come before the answer of the server
   store.set('settings', JSON.stringify({ ...S.settings, ownWords: own ?? store.get('own') ?? '' }));
   send('settings', { settings: own === undefined ? patch : { ...patch, ownWords: own } });
@@ -426,8 +432,8 @@ function lobby() {
     const shares = { easier: { 2: [70, 30], 3: [50, 30, 20] }, harder: { 2: [30, 70], 3: [20, 30, 50] } }[s.mix]?.[on.length]; // as mixShares in deal.go
     const extras = [
       levels.length ? h('div.row.levels', null, h('span', null, t('levels')), levels.map(level)) : '',
-      on.length > 1 ? [h('div.row.mixes', null, h('span', null, t('mix')), ['easier', 'even', 'harder'].map((m) => choice('mix', m, t(m)))),
-        h('p.dim', null, t('mixHelp', shares ? on.map((l, i) => `${t(l)} ${shares[i]} %`).join(', ') : t('mixEven')))] : '',
+      on.length > 1 ? [h('div.row.mixes', null, h('span', null, t('mix')), ['natural', 'easier', 'even', 'harder'].map((m) => choice('mix', m, t(m)))),
+        h('p.dim', null, t('mixHelp', shares ? on.map((l, i) => `${t(l)} ${shares[i]} %`).join(', ') : t(s.mix === 'natural' ? 'mixNatural' : 'mixEven')))] : '',
       chosen.some((x) => x.themes) ? check('themes', t('themes', Math.ceil(3 * all / 25))) : ''];
     return [
       h('details.settings', { open: unfolded.settings ?? !S.game, ontoggle: (e) => { unfolded.settings = e.target.open; } }, h('summary', null, t('settings')),
@@ -495,7 +501,7 @@ function tick() {
 setInterval(tick, 200);
 
 (async () => {
-  try { ({ sets, home } = await (await fetch('/api/sets')).json()); } catch { /* the lists stay empty */ }
+  try { await readSets(); } catch { /* the lists stay empty */ }
   if (location.pathname === '/rules') rulesPage();
   else if (!roomID) startPage();
   else if (store.get('name')) enterRoom();

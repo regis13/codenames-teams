@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -52,7 +53,7 @@ const (
 )
 
 type Hub struct {
-	lib    *Library
+	lib    atomic.Pointer[Library]
 	mu     sync.Mutex
 	rooms  map[string]*Room
 	making sync.Mutex // one new room at a time
@@ -61,6 +62,21 @@ type Hub struct {
 	count sync.Mutex
 	conns int
 	from  map[string]int // connections of each address
+}
+
+func newHub(lib *Library) *Hub {
+	h := &Hub{rooms: map[string]*Room{}}
+	h.lib.Store(lib)
+	return h
+}
+
+// use gives a new library to the start page and to all rooms.
+func (h *Hub) use(lib *Library) {
+	lib.id = h.lib.Load().id + 1
+	h.lib.Store(lib) // first: a room that is made now has the new library or is already in the list
+	for _, r := range h.list() {
+		r.use(lib)
+	}
 }
 
 // enter counts a connection; leave must follow if the answer is true.
@@ -187,7 +203,7 @@ func (h *Hub) create(s Settings, from string) *Room {
 			id[i] = roomChars[rand.IntN(len(roomChars))]
 		}
 		if h.rooms[string(id)] == nil {
-			r := newRoom(string(id), h.lib, s, time.Now)
+			r := newRoom(string(id), h.lib.Load(), s, time.Now)
 			r.from = from
 			h.rooms[r.id] = r
 			return r
@@ -236,7 +252,7 @@ func (h *Hub) handler() http.Handler {
 	mux.Handle("GET /web/", http.StripPrefix("/web/", noCache(http.FileServerFS(web))))
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "icon.svg") })
 	mux.HandleFunc("GET /pics/{set}/{file}", func(w http.ResponseWriter, r *http.Request) {
-		dir, file := h.lib.pics[r.PathValue("set")], r.PathValue("file")
+		dir, file := h.lib.Load().pics[r.PathValue("set")], r.PathValue("file")
 		if ext := path.Ext(file); dir == nil || ext != ".webp" && ext != ".png" && ext != ".jpg" {
 			http.NotFound(w, r)
 			return
@@ -245,7 +261,8 @@ func (h *Hub) handler() http.Handler {
 		http.ServeFileFS(w, r, dir, file)
 	})
 	mux.HandleFunc("GET /api/sets", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{"sets": h.lib.sets, "version": version, "home": os.Getenv("HOME_URL")})
+		lib := h.lib.Load()
+		writeJSON(w, 200, map[string]any{"sets": lib.sets, "lib": lib.id, "version": version, "home": os.Getenv("HOME_URL")})
 	})
 	creating := make(chan struct{}, maxCreate)
 	mux.HandleFunc("POST /api/rooms", func(w http.ResponseWriter, r *http.Request) {
@@ -261,17 +278,13 @@ func (h *Hub) handler() http.Handler {
 			writeJSON(w, 415, map[string]string{"error": "action"})
 			return
 		}
-		s := defaultSettings(h.lib)
+		lib := h.lib.Load()
+		s := defaultSettings(lib)
 		saved := s // a setting that the browser does not know yet keeps its default
 		saved.Sets, saved.Levels = slices.Clone(s.Sets), slices.Clone(s.Levels)
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMessage)).Decode(&saved)
-		if known := len(saved.Sets); known > 0 && known <= maxSets { // forget the sets that do not exist now
-			saved.Sets = slices.DeleteFunc(saved.Sets, func(id string) bool { return h.lib.byID[id] == nil })
-			if set := h.lib.first(saved.Kind); len(saved.Sets) == 0 && set != nil {
-				saved.Sets = []string{set.ID}
-			}
-		}
-		if err == nil && saved.check(h.lib) == nil {
+		saved.Sets = lib.known(saved.Kind, saved.Sets)
+		if err == nil && saved.check(lib) == nil {
 			s = saved // the last settings of this host
 		}
 		room := h.create(s, h.address(r))
@@ -449,15 +462,23 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	h := &Hub{lib: lib, rooms: map[string]*Room{}, proxy: os.Getenv("BEHIND_PROXY") == "1"}
+	h := newHub(lib)
+	h.proxy = os.Getenv("BEHIND_PROXY") == "1"
 	go func() {
 		for range time.Tick(time.Minute) {
 			h.sweep()
 		}
 	}()
-	srv := newServer(*addr, h.handler())
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if db := os.Getenv("WORDS_DB"); db != "" {
+		config, err := wordsConfig(db, os.Getenv("WORDS_DB_PASSWORD_FILE"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		go h.followWords(stop, config, lib)
+	}
+	srv := newServer(*addr, h.handler())
 	go func() {
 		<-stop.Done()
 		srv.Close() // open games are only in the memory

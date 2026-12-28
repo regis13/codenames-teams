@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"io/fs"
+	"iter"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -36,6 +38,7 @@ type item struct {
 	key         string // equal for the same card in different sets
 	level       int
 	themes      []string
+	similar     []int64 // groups of similar words: one word of a group on a field
 }
 
 // Library holds the sets of all data directories. A later directory replaces a set with the same id.
@@ -43,6 +46,57 @@ type Library struct {
 	sets []*Set
 	byID map[string]*Set
 	pics map[string]fs.FS // picture set → its directory
+	id   int64            // another number after each change; the page then reads the sets again
+}
+
+const minCards = 9 // of a set
+
+// newSet counts the levels and takes the examples. The items are not empty.
+func newSet(s Set, items []item) *Set {
+	s.Size, s.items = len(items), items
+	for i := range 6 {
+		it := items[i*(len(items)-1)/5]
+		s.Some = append(s.Some, it.text+it.image)
+	}
+	for _, it := range items {
+		if it.level > 0 {
+			if s.Levels == nil {
+				s.Levels = map[string]int{}
+			}
+			s.Levels[levelNames[it.level-1]]++
+		}
+		s.Themes = s.Themes || len(it.themes) > 0
+	}
+	return &s
+}
+
+// newLibrary puts the sets in their order.
+func newLibrary(sets iter.Seq[*Set], pics map[string]fs.FS) *Library {
+	l := &Library{byID: map[string]*Set{}, pics: pics}
+	for s := range sets {
+		l.byID[s.ID] = s
+		l.sets = append(l.sets, s)
+	}
+	slices.SortFunc(l.sets, func(a, b *Set) int {
+		return strings.Compare(a.Kind+orderKey(a), b.Kind+orderKey(b))
+	})
+	return l
+}
+
+// withWords gives a library with other word sets and the same pictures.
+func (l *Library) withWords(words []*Set) *Library {
+	return newLibrary(func(yield func(*Set) bool) {
+		for _, s := range l.sets {
+			if s.Kind != "words" && !yield(s) {
+				return
+			}
+		}
+		for _, s := range words {
+			if !yield(s) {
+				return
+			}
+		}
+	}, l.pics)
 }
 
 const (
@@ -127,27 +181,13 @@ func validID(id string) bool {
 }
 
 func loadLibrary(dirs ...fs.FS) (*Library, error) {
-	l := &Library{byID: map[string]*Set{}, pics: map[string]fs.FS{}}
+	sets, pics := map[string]*Set{}, map[string]fs.FS{}
 	add := func(id, kind, meta string, items []item) error {
 		h := header(meta)
-		if !validID(id) || h["name"] == "" || len(items) < 9 {
-			return fmt.Errorf("set %q: needs a simple id, a name and 9 or more cards (it has %d)", id, len(items))
+		if !validID(id) || h["name"] == "" || len(items) < minCards {
+			return fmt.Errorf("set %q: needs a simple id, a name and %d or more cards (it has %d)", id, minCards, len(items))
 		}
-		s := &Set{ID: id, Kind: kind, Name: h["name"], Lang: h["lang"], Adult: h["adult"] == "yes", Size: len(items), items: items, order: h["order"]}
-		for i := range 6 {
-			it := items[i*(len(items)-1)/5]
-			s.Some = append(s.Some, it.text+it.image)
-		}
-		for _, it := range items {
-			if it.level > 0 {
-				if s.Levels == nil {
-					s.Levels = map[string]int{}
-				}
-				s.Levels[levelNames[it.level-1]]++
-			}
-			s.Themes = s.Themes || len(it.themes) > 0
-		}
-		l.byID[id] = s
+		sets[id] = newSet(Set{ID: id, Kind: kind, Name: h["name"], Lang: h["lang"], Adult: h["adult"] == "yes", order: h["order"]}, items)
 		return nil
 	}
 	for _, dir := range dirs {
@@ -186,16 +226,10 @@ func loadLibrary(dirs ...fs.FS) (*Library, error) {
 			if err := add(id, "pictures", string(meta), items); err != nil {
 				return nil, err
 			}
-			l.pics[id] = sub
+			pics[id] = sub
 		}
 	}
-	for _, s := range l.byID {
-		l.sets = append(l.sets, s)
-	}
-	slices.SortFunc(l.sets, func(a, b *Set) int {
-		return strings.Compare(a.Kind+orderKey(a), b.Kind+orderKey(b))
-	})
-	return l, nil
+	return newLibrary(maps.Values(sets), pics), nil
 }
 
 func orderKey(s *Set) string {
@@ -204,6 +238,18 @@ func orderKey(s *Set) string {
 		order = "50"
 	}
 	return order + " " + s.Name + " " + s.ID
+}
+
+// known removes the sets that do not exist now. If no set is left, it gives the first one.
+func (l *Library) known(kind string, ids []string) []string {
+	if len(ids) == 0 || len(ids) > maxSets {
+		return ids
+	}
+	left := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return l.byID[id] == nil })
+	if set := l.first(kind); len(left) == 0 && set != nil {
+		left = append(left, set.ID)
+	}
+	return left
 }
 
 func (l *Library) first(kind string) *Set {

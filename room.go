@@ -97,6 +97,16 @@ func (r *Room) configure(s Settings) {
 	r.settings, r.pool, r.own = s, len(r.lib.pool(s)), len(splitWords(s.OwnWords))
 }
 
+// use takes a new library. The sets that it does not have disappear from the settings; a running game does not change.
+func (r *Room) use(lib *Library) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lib = lib
+	r.settings.Sets = lib.known(r.settings.Kind, r.settings.Sets)
+	r.configure(r.settings)
+	r.changed()
+}
+
 func (r *Room) player(id string) *Player {
 	for _, p := range r.players {
 		if p.ID == id {
@@ -578,13 +588,14 @@ type stateView struct {
 	Settings Settings      `json:"settings"`
 	Own      int           `json:"own"`  // number of own words
 	Pool     int           `json:"pool"` // number of cards in the selected sets
+	Lib      int64         `json:"lib"`
 	Wins     map[Color]int `json:"wins"`
 	Game     *gameView     `json:"game"`
 }
 
 func (r *Room) state(p *Player, now time.Time) []byte {
 	v := stateView{Type: "state", Room: r.id, You: p.ID, Host: r.host, Settings: r.settings, Wins: r.wins,
-		Own: r.own, Pool: r.pool, Players: []playerView{}}
+		Own: r.own, Pool: r.pool, Lib: r.lib.id, Players: []playerView{}}
 	v.Settings.OwnWords = ""
 	for _, o := range r.players {
 		v.Players = append(v.Players, playerView{o.ID, o.Name, o.Team, o.Team != "" && r.captain[o.Team] == o.ID, o.online(now),

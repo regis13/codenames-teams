@@ -1,27 +1,37 @@
 package main
 
-import "math/rand/v2"
+import (
+	"math"
+	"math/rand/v2"
+	"slices"
+)
 
 // The level of a word: 0 = its set has no levels, 1 easy, 2 normal, 3 hard.
 var levelNames = []string{"easy", "normal", "hard"}
 
-// mixShares are the average shares of the selected levels, the easiest first. "even" has equal shares.
+// mixShares are the average shares of the selected levels, the easiest first. "even" has equal shares,
+// "natural" the shares that the levels have in the selected sets.
 var mixShares = map[string]map[int][]float64{
-	"easier": {2: {70, 30}, 3: {50, 30, 20}},
-	"even":   {},
-	"harder": {2: {30, 70}, 3: {20, 30, 50}},
+	"natural": {},
+	"easier":  {2: {70, 30}, 3: {50, 30, 20}},
+	"even":    {},
+	"harder":  {2: {30, 70}, 3: {20, 30, 50}},
 }
 
 // themeLimit: at most 3 cards of one theme on 5×5, and the same share on other fields.
 func themeLimit(cards int) int { return (3*cards + 24) / 25 }
 
-const usedRank = 1000 // more than the themes of any card
+const (
+	usedRank    = 1000    // more than the themes of any card
+	similarRank = 1000000 // a similar word is on the field: worse than a card of an earlier game
+)
 
 // deal takes n cards for a new game and marks them as used.
 //
 // Each card gets its level by chance with the shares of the setting, so one field is easier than another. Words without
 // a level keep their part of the pool. In each level the cards that this room has not seen come first.
-// The limit of the themes is a wish: a level that has no other new cards breaks it.
+// The limit of the themes is a wish: a level that has no other new cards breaks it. Two similar words come on one field
+// only if the level has no other cards at all.
 func deal(pool []item, n int, s Settings, used map[string]bool) []item {
 	groups := make([][]item, len(levelNames)+1)
 	for _, it := range pool {
@@ -33,6 +43,9 @@ func deal(pool []item, n int, s Settings, used map[string]bool) []item {
 		if len(g) > 0 {
 			levels++
 			weights[i+1] = 1
+			if s.Mix == "natural" {
+				weights[i+1] = float64(len(g))
+			}
 		}
 	}
 	plain := groups[0]
@@ -65,13 +78,17 @@ func deal(pool []item, n int, s Settings, used map[string]bool) []item {
 		}
 		return n
 	}
-	// take removes the best card from the group: new before used, then the fewest full themes.
+	similar := map[int64]bool{}
+	// take removes the best card from the group: no similar word on the field, new before used, then the fewest full themes.
 	take := func(g int) item {
-		best, rank := 0, 2*usedRank
+		best, rank := 0, math.MaxInt
 		for i, it := range groups[g] {
 			r := full(it)
 			if used[it.key] {
 				r += usedRank
+			}
+			if slices.ContainsFunc(it.similar, func(id int64) bool { return similar[id] }) {
+				r += similarRank
 			}
 			if r < rank {
 				best, rank = i, r
@@ -81,7 +98,7 @@ func deal(pool []item, n int, s Settings, used map[string]bool) []item {
 			}
 		}
 		it := groups[g][best]
-		if rank >= usedRank { // no new cards: this level begins again
+		if used[it.key] { // no new cards: this level begins again
 			for _, x := range groups[g] {
 				delete(used, x.key)
 			}
@@ -114,6 +131,9 @@ func deal(pool []item, n int, s Settings, used map[string]bool) []item {
 		it := take(g)
 		for _, t := range it.themes {
 			themes[t]++
+		}
+		for _, id := range it.similar {
+			similar[id] = true
 		}
 		cards = append(cards, it)
 	}

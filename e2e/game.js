@@ -92,6 +92,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await box('Обычные слова').uncheck();
   await host.waitForSelector('.mixes');
   assert.match(await host.locator('.settings').innerText(), /не більше 3 слів/);
+  assert.equal(await host.locator('.mixes .choice[aria-pressed=true]').innerText(), 'як у наборах');
   await host.click('.mixes >> text=складніше');
   await box('легкі').uncheck();
   await red1.waitForFunction(() => S.settings.mix === 'harder' && S.settings.levels.join() === 'normal,hard' && S.pool === 80);

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -600,7 +601,11 @@ func leveled(t *testing.T) *Library {
 	for i := range 400 {
 		plain += fmt.Sprintf("п%d\n", i)
 	}
-	lib, err := loadLibrary(fstest.MapFS{"words/lev.txt": {Data: []byte(b)}, "words/plain.txt": {Data: []byte(plain)}})
+	few := "# name: Few\n"
+	for i := range 400 {
+		few += fmt.Sprintf("м%d\t%s\n", i, []string{"easy", "easy", "hard", "easy"}[i%4])
+	}
+	lib, err := loadLibrary(fstest.MapFS{"words/lev.txt": {Data: []byte(b)}, "words/plain.txt": {Data: []byte(plain)}, "words/few.txt": {Data: []byte(few)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,6 +624,8 @@ func TestLevelsAndMix(t *testing.T) {
 		want   [4]float64 // plain, easy, normal, hard
 	}{
 		{"even", levelNames, []string{"lev"}, [4]float64{0, 1. / 3, 1. / 3, 1. / 3}},
+		{"natural", levelNames, []string{"few"}, [4]float64{0, .75, 0, .25}},
+		{"natural", levelNames, []string{"few", "plain"}, [4]float64{400. / 800, 300. / 800, 0, 100. / 800}},
 		{"easier", levelNames, []string{"lev"}, [4]float64{0, .5, .3, .2}},
 		{"harder", levelNames, []string{"lev"}, [4]float64{0, .2, .3, .5}},
 		{"harder", []string{"easy", "hard"}, []string{"lev"}, [4]float64{0, .3, 0, .7}},
@@ -684,6 +691,42 @@ func TestDealRepeatsAndThemes(t *testing.T) {
 	// the last cards of the pool: all of them, one time each
 	if got := deal(lib.pool(s)[:25], 25, s, used); len(got) != 25 {
 		t.Fatal(len(got))
+	}
+}
+
+func TestSimilarWords(t *testing.T) {
+	s := defaultSettings(leveled(t))
+	var pool []item // 30 pairs, a group of 10, 20 single words
+	for i := range 90 {
+		it := item{text: fmt.Sprint(i), key: fmt.Sprint(i), level: 1 + i%3}
+		if i < 60 {
+			it.similar = []int64{int64(i / 2)}
+		} else if i < 70 {
+			it.similar = []int64{100, int64(i)}
+		}
+		pool = append(pool, it)
+	}
+	used, all := map[string]bool{}, map[string]bool{}
+	for range 200 {
+		groups := map[int64]bool{}
+		for _, it := range deal(slices.Clone(pool), 25, s, used) {
+			all[it.key] = true
+			for _, id := range it.similar {
+				if groups[id] {
+					t.Fatal("two similar words on a field")
+				}
+				groups[id] = true
+			}
+		}
+	}
+	if len(all) != len(pool) {
+		t.Fatal("some words never come: ", len(all))
+	}
+	for i := range pool { // all words are similar: the field is full in any case
+		pool[i].similar = []int64{1}
+	}
+	if n := len(deal(pool, 25, s, used)); n != 25 {
+		t.Fatal(n)
 	}
 }
 
