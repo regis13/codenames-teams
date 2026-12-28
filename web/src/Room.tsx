@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import EditIcon from '@mui/icons-material/Edit';
 import HelpIcon from '@mui/icons-material/HelpOutlineOutlined';
 import HistoryIcon from '@mui/icons-material/History';
@@ -200,7 +200,7 @@ function Bar({ S, g }: { S: State; g: Game }) {
     if (g.winner) return <strong className="won">{t(`won_${g.winner}`)}</strong>;
     if (g.paused) return <strong>⏸ {t('paused')}</strong>;
     if (!g.hint) {
-      if (m.team === g.turn && m.captain) return <HintForm key={g.events} word={S.settings.hintMode === 'word'} />;
+      if (m.team === g.turn && m.captain) return <HintForm key={g.events} turn={`${g.events} ${g.cards.map((c) => c.text ?? c.image).join()}`} word={S.settings.hintMode === 'word'} />;
       return <><strong>{t(g.turn)}</strong><span>{t('capThinks')}</span><Clock /></>;
     }
     const canPick = m.team === g.turn && !m.captain && !m.saw, pass = Object.entries(g.picks).filter(([, c]) => c === -1).map(([p]) => p);
@@ -217,9 +217,12 @@ function Bar({ S, g }: { S: State; g: Game }) {
   return <div id="bar" className={g.winner || g.turn}>{content()}</div>;
 }
 
-function HintForm({ word }: { word: boolean }) {
+// The hint that is not sent yet: a pause removes the form, but not the text.
+let draft = { turn: '', text: '', count: 1 };
+function HintForm({ word, turn }: { word: boolean; turn: string }) {
   const { t } = useText(), input = useRef<HTMLInputElement>(null);
-  const [text, setText] = useState(''), [count, setCount] = useState(1);
+  const [text, setText] = useState(draft.turn === turn ? draft.text : ''), [count, setCount] = useState(draft.turn === turn ? draft.count : 1);
+  useEffect(() => { draft = { turn, text, count }; }, [turn, text, count]);
   const go = () => { if (text.trim()) send('hint', { text, number: count }); else input.current!.focus(); };
   return (
     <>

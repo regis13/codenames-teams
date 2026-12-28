@@ -148,7 +148,8 @@ function connect() {
     retry = window.setTimeout(connect, Math.min(400 * 2 ** fails, 5000));
   };
 }
-const wake = () => { if (!document.hidden && view.S && !stopped && ws && ws.readyState > 1) connect(); };
+// readyState 2 = the server closes it now: onclose must read the code first
+const wake = () => { if (!document.hidden && view.S && !stopped && ws && ws.readyState === 3) connect(); };
 document.addEventListener('visibilitychange', wake);
 window.addEventListener('online', wake);
 window.addEventListener('pageshow', wake);

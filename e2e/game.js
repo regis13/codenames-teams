@@ -189,6 +189,11 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await type(host, '#bar .hint input', 'зимовий вечір');
   await blue1.click('#blue .name'); // a click of another player must not disturb the field of the captain
   assert.equal(await host.inputValue('#bar .hint input'), 'зимовий вечір');
+  await host.click('#hostbar >> text=Пауза'); // the text stays after a pause
+  await host.waitForSelector('#bar .hint', { state: 'detached' });
+  await host.click('#hostbar >> text=Продовжити');
+  await host.waitForSelector('#bar .hint input');
+  assert.equal(await host.inputValue('#bar .hint input'), 'зимовий вечір');
   await host.selectOption('#bar select', '1');
   await host.click('#bar .go');
   await red1.waitForSelector('#board.can-pick');
