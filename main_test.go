@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -24,7 +25,14 @@ func testServer(t *testing.T) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := httptest.NewServer((newHub(lib)).handler())
+	h := newHub(lib)
+	h.web = fstest.MapFS{ // the tests do not need the build of the page
+		"index.html":            {Data: []byte(`<meta name="csp-nonce" content="__NONCE__"><script src="/web/assets/app-1a2b.js">`)},
+		"icon.svg":              {Data: []byte("<svg/>")},
+		"assets/app-1a2b.js":    {Data: []byte("plain")},
+		"assets/app-1a2b.js.gz": {Data: []byte("packed")},
+	}
+	s := httptest.NewServer(h.handler())
 	t.Cleanup(s.Close)
 	return s
 }
@@ -59,8 +67,19 @@ func TestPagesAndFiles(t *testing.T) {
 		return res, string(b)
 	}
 	res, body := get("/r/abcdef")
-	if res.StatusCode != 200 || !strings.Contains(body, "app.js") || res.Header.Get("Content-Security-Policy") == "" {
-		t.Fatal(res.Status)
+	nonce := func(res *http.Response, body string) string {
+		_, rest, _ := strings.Cut(res.Header.Get("Content-Security-Policy"), "style-src 'self' 'nonce-")
+		n, _, _ := strings.Cut(rest, "'")
+		if len(n) < 20 || !strings.Contains(body, `content="`+n+`"`) {
+			t.Fatal("no nonce: ", res.Header, body)
+		}
+		return n
+	}
+	if res.StatusCode != 200 || !strings.Contains(body, "app-1a2b.js") || strings.Contains(res.Header.Get("Content-Security-Policy"), "unsafe") {
+		t.Fatal(res.Status, res.Header)
+	}
+	if again, body2 := get("/r/abcdef"); nonce(res, body) == nonce(again, body2) {
+		t.Fatal("two page loads have the same nonce")
 	}
 	if k := res.Cookies(); len(k) != 1 || !k[0].HttpOnly || k[0].SameSite != http.SameSiteLaxMode {
 		t.Fatal(k)
@@ -70,9 +89,22 @@ func TestPagesAndFiles(t *testing.T) {
 	if json.Unmarshal([]byte(body), &v); len(v.Sets) < 3 {
 		t.Fatal(body)
 	}
-	for path, want := range map[string]int{"/web/app.js": 200, "/healthz": 200, "/rules": 200, "/pics/drawings/set.txt": 404, "/pics/nope/a.webp": 404, "/pics/drawings/..%2f..%2fwords%2fru-basic.webp": 400, "/x": 404} {
+	for path, want := range map[string]int{"/web/assets/app-1a2b.js": 200, "/web/assets/app-1a2b.js.gz": 404, "/web/assets/": 404, "/web/": 404, "/web/index.html": 404, "/web/icon.svg": 200, "/favicon.ico": 200, "/healthz": 200, "/rules": 200, "/pics/drawings/set.txt": 404, "/pics/nope/a.webp": 404, "/pics/drawings/..%2f..%2fwords%2fru-basic.webp": 400, "/x": 404} {
 		if res, _ := get(path); res.StatusCode != want {
 			t.Errorf("%s: %d", path, res.StatusCode)
+		}
+	}
+	for encoding, want := range map[string]string{"gzip, br": "packed", "identity": "plain"} {
+		req, _ := http.NewRequest("GET", s.URL+"/web/assets/app-1a2b.js", nil)
+		req.Header.Set("Accept-Encoding", encoding)
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(b) != want || (res.Header.Get("Content-Encoding") == "gzip") != (want == "packed") || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/javascript") {
+			t.Error(encoding, string(b), res.Header)
 		}
 	}
 	for _, set := range v.Sets {
