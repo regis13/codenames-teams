@@ -20,6 +20,7 @@ type Settings struct {
 	Levels      []string `json:"levels"`   // of the sets that have levels
 	Mix         string   `json:"mix"`      // natural, easier, even, harder: the shares of the levels
 	Themes      bool     `json:"themes"`   // few cards of one theme on a field
+	NoAdult     bool     `json:"noAdult"`  // without the words that have the mark 18+
 	OwnWords    string   `json:"ownWords"` // one per line; used with kind "words" when it is not empty
 	Rows        int      `json:"rows"`
 	Cols        int      `json:"cols"`

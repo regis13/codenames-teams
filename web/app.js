@@ -442,7 +442,8 @@ function lobby() {
       levels.length ? h('div.row.levels', null, h('span', null, t('levels')), levels.map(level)) : '',
       on.length > 1 ? [h('div.row.mixes', null, h('span', null, t('mix')), ['natural', 'easier', 'even', 'harder'].map((m) => choice('mix', m, t(m)))),
         h('p.dim', null, t('mixHelp', shares ? on.map((l, i) => `${t(l)} ${shares[i]} %`).join(', ') : t(s.mix === 'natural' ? 'mixNatural' : 'mixEven')))] : '',
-      chosen.some((x) => x.themes) ? check('themes', t('themes', Math.ceil(3 * all / 25))) : ''];
+      chosen.some((x) => x.themes) ? check('themes', t('themes', Math.ceil(3 * all / 25))) : '',
+      chosen.some((x) => x.adultWords) ? check('noAdult', t('noAdult', chosen.reduce((n, x) => n + (x.adultWords || 0), 0))) : ''];
     return [
       h('details.settings', { open: unfolded.settings ?? !S.game, ontoggle: (e) => { unfolded.settings = e.target.open; } }, h('summary', null, t('settings')),
         off ? h('p.dim', null, t('onlyHost', player(S.host)?.name)) : '',

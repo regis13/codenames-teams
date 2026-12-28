@@ -203,7 +203,9 @@ func (h *Hub) create(s Settings, from string) *Room {
 			id[i] = roomChars[rand.IntN(len(roomChars))]
 		}
 		if h.rooms[string(id)] == nil {
-			r := newRoom(string(id), h.lib.Load(), s, time.Now)
+			lib := h.lib.Load() // perhaps not the library that checked the settings
+			s.Sets = lib.known(s.Kind, s.Sets)
+			r := newRoom(string(id), lib, s, time.Now)
 			r.from = from
 			h.rooms[r.id] = r
 			return r
@@ -472,11 +474,11 @@ func main() {
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if db := os.Getenv("WORDS_DB"); db != "" {
-		config, err := wordsConfig(db, os.Getenv("WORDS_DB_PASSWORD_FILE"))
+		config, err := wordsConfig(db)
 		if err != nil {
 			log.Fatal(err)
 		}
-		go h.followWords(stop, config, lib)
+		go h.followWords(stop, config, os.Getenv("WORDS_DB_PASSWORD_FILE"), lib)
 	}
 	srv := newServer(*addr, h.handler())
 	go func() {

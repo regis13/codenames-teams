@@ -111,6 +111,11 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   assert.equal(await box('складні').isDisabled(), true, 'one level stays');
   await host.evaluate(() => document.querySelectorAll('.levels input:not(:checked)').forEach((x) => x.click())); // two clicks at once
   await red1.waitForFunction(() => S.settings.levels.length === 3 && S.pool === 120);
+  assert.equal(await box('Без слів 18+ (у вибраних наборах: 5)').isChecked(), false);
+  await box('Без слів 18+').check();
+  await red1.waitForFunction(() => S.settings.noAdult && S.pool === 115);
+  await box('Без слів 18+').uncheck();
+  await red1.waitForFunction(() => !S.settings.noAdult && S.pool === 120);
   await box('Обычные слова').check();
   await box('Рівні (тест)').uncheck();
   await red1.waitForFunction(() => S.settings.sets.join() === 'ru-basic');

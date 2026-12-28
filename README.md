@@ -1,7 +1,7 @@
 # codenames-teams
 
 A browser version of the party game Codenames for friends: two teams, captains, hints and cards with words or pictures.
-One small Go program, no database, no accounts. The page is in Ukrainian and Russian.
+One small Go program, no accounts; a database for the words is optional. The page is in Ukrainian and Russian.
 
 - **Teams:** each player selects a nickname and a team and can change the team until the game starts. One captain per team.
 - **Cards open by agreement:** all present players of the team select the same card; after 1.5 seconds it opens.
@@ -10,6 +10,7 @@ One small Go program, no database, no accounts. The page is in Ukrainian and Rus
 - **Field:** 5×5, 6×6 or any size from 3×3 to 8×8; the number of coloured cards is automatic or your own.
 - **Card sets:** words in several languages, pictures, own words; several sets can be mixed. Cards do not repeat in a room until all were used.
 - **Levels and themes:** a set can give each word a level and themes. The host selects the levels and their mix (as in the sets, easier, equal, harder); a field has at most 3 words of one theme (5 × 5).
+- **Without 18+:** a word can have the mark 18+; a setting of the room (off by default) takes these words out of all sets. The own words stay.
 - **Word database (optional):** the word sets can come from PostgreSQL; the game reads them again after each change, and continues with the last sets if the database stops.
 - **Host of the room:** settings, start, pause, shuffle of the teams, removal of players.
 - Only captains receive the colours of closed cards from the server. After a lost connection a player returns to the same place.
@@ -32,7 +33,8 @@ Games are only in the memory: a restart ends them.
 ## Card sets
 
     words/<id>.txt          "# name: …", "# lang: uk", "# order: 10", "# adult: yes" (optional), then one word per line;
-                            after a word can be a tab and its level (easy, normal, hard), then a tab and its themes ("a; b")
+                            after a word can be a tab and its level (easy, normal, hard), then a tab and its themes ("a; b"),
+                            then a tab and the mark 18+
     pictures/<id>/set.txt   the same header; each .webp, .png or .jpg file of the directory is a card (square, about 512 px)
 
 An id contains `a-z`, `0-9` and `-`. A set in `/data` replaces a built-in set with the same id. The program does not start with an incorrect set.

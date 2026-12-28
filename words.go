@@ -24,17 +24,10 @@ const (
 	maxLibrary   = 500000          // rows
 )
 
-func wordsConfig(url, passwordFile string) (*pgx.ConnConfig, error) {
+func wordsConfig(url string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		return nil, errors.New("WORDS_DB is not a valid address") // the text of the error can have the password
-	}
-	if passwordFile != "" {
-		password, err := os.ReadFile(passwordFile)
-		if err != nil {
-			return nil, err
-		}
-		config.Password = strings.TrimSpace(string(password))
 	}
 	config.ConnectTimeout = wordsTimeout
 	return config, nil
@@ -65,7 +58,8 @@ func readWords(ctx context.Context, conn *pgx.Conn) ([]*Set, error) {
 	}
 
 	rows, err = tx.Query(ctx, `
-		SELECT s.set_id, w.id, w.text::text, coalesce(w.level, 0), t.tags, g.groups
+		SELECT s.set_id, w.id, w.text::text, coalesce(w.level, 0), t.tags, g.groups,
+			w.id IN (SELECT wt.word_id FROM word_tags wt JOIN tags ON tags.id = wt.tag_id WHERE tags.adult)
 		FROM set_words s JOIN words w ON w.id = s.word_id AND w.state = 'active'
 		LEFT JOIN (SELECT wt.word_id, array_agg(wt.tag_id ORDER BY wt.tag_id) AS tags FROM word_tags wt JOIN tags ON tags.id = wt.tag_id
 			JOIN tag_kinds k ON k.id = tags.kind_id AND k.limit_on_field GROUP BY 1) t ON t.word_id = w.id
@@ -83,7 +77,8 @@ func readWords(ctx context.Context, conn *pgx.Conn) ([]*Set, error) {
 		var id int64
 		var level int
 		var tags, groups []int64
-		if err := rows.Scan(&set, &id, &text, &level, &tags, &groups); err != nil {
+		var adult bool
+		if err := rows.Scan(&set, &id, &text, &level, &tags, &groups, &adult); err != nil {
 			return nil, err
 		}
 		if n >= maxLibrary {
@@ -93,7 +88,7 @@ func readWords(ctx context.Context, conn *pgx.Conn) ([]*Set, error) {
 			last, one = id, item{}
 			if words := splitWords(text); len(words) == 1 && level >= 0 && level <= len(levelNames) {
 				one = words[0]
-				one.level, one.similar = level, groups
+				one.level, one.similar, one.adult = level, groups, adult
 				for _, tag := range tags[:min(len(tags), maxThemes)] {
 					one.themes = append(one.themes, strconv.FormatInt(tag, 10))
 				}
@@ -127,10 +122,10 @@ func readWords(ctx context.Context, conn *pgx.Conn) ([]*Set, error) {
 }
 
 // followWords reads the words now and after each change, until the context ends.
-func (h *Hub) followWords(ctx context.Context, config *pgx.ConnConfig, files *Library) {
+func (h *Hub) followWords(ctx context.Context, config *pgx.ConnConfig, passwordFile string, files *Library) {
 	for wait := time.Second; ctx.Err() == nil; wait = min(2*wait, time.Minute) {
 		start := time.Now()
-		err := h.listenWords(ctx, config, files)
+		err := h.listenWords(ctx, config, passwordFile, files)
 		if ctx.Err() != nil {
 			return
 		}
@@ -145,8 +140,16 @@ func (h *Hub) followWords(ctx context.Context, config *pgx.ConnConfig, files *Li
 	}
 }
 
-// listenWords works until the connection is lost.
-func (h *Hub) listenWords(ctx context.Context, config *pgx.ConnConfig, files *Library) error {
+// listenWords works until the connection is lost. It reads the password each time: the file can come or change later.
+func (h *Hub) listenWords(ctx context.Context, config *pgx.ConnConfig, passwordFile string, files *Library) error {
+	if passwordFile != "" {
+		password, err := os.ReadFile(passwordFile)
+		if err != nil {
+			return err
+		}
+		config = config.Copy()
+		config.Password = strings.TrimSpace(string(password))
+	}
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return err
@@ -156,7 +159,10 @@ func (h *Hub) listenWords(ctx context.Context, config *pgx.ConnConfig, files *Li
 		defer cancel()
 		conn.Close(ctx)
 	}()
-	if _, err := conn.Exec(ctx, "LISTEN words"); err != nil { // before the first read: no change can be lost
+	listen, cancel := context.WithTimeout(ctx, wordsTimeout)
+	_, err = conn.Exec(listen, "LISTEN words") // before the first read: no change can be lost
+	cancel()
+	if err != nil {
 		return err
 	}
 	for {

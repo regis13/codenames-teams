@@ -764,3 +764,41 @@ func TestLevelSettings(t *testing.T) {
 		t.Error("an unknown level")
 	}
 }
+
+func TestWithoutAdultWords(t *testing.T) {
+	marked, plain := "# name: Marked\n", "# name: Plain\n"
+	for i := range 30 {
+		marked += fmt.Sprintf("м%d\t%s\tТ\t%s\n", i, levelNames[i%3], []string{"18+", "", ""}[i%3]) // the easy words
+		plain += fmt.Sprintf("м%d\nп%d\n", i, i)
+	}
+	lib, err := loadLibrary(fstest.MapFS{"words/marked.txt": {Data: []byte(marked)}, "words/plain.txt": {Data: []byte(plain + "только\t\t\t18+\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := lib.byID["marked"], lib.byID["plain"]; a.AdultWords != 10 || a.Adult || b.AdultWords != 1 || a.Levels["easy"] != 10 {
+		t.Fatalf("%+v %+v", a, b)
+	}
+	s := defaultSettings(lib)
+	if s.NoAdult {
+		t.Error("the setting is on by default")
+	}
+	for _, c := range []struct {
+		sets    []string
+		own     string
+		all, no int
+	}{{[]string{"marked"}, "", 30, 20}, {[]string{"plain"}, "", 61, 60}, {[]string{"marked", "plain"}, "", 61, 50}, {[]string{"marked"}, "м0\nсвоё", 31, 22}} {
+		s.Sets, s.OwnWords, s.NoAdult = c.sets, c.own, false
+		all := len(lib.pool(s))
+		s.NoAdult = true
+		if no := len(lib.pool(s)); all != c.all || no != c.no {
+			t.Errorf("%v: %d and %d cards", c.sets, all, no)
+		}
+	}
+	s.OwnWords, s.Levels = "", []string{"easy"}
+	if n := len(lib.pool(s)); n != 0 {
+		t.Error("easy words without 18+: ", n)
+	}
+	if _, err := loadLibrary(fstest.MapFS{"words/bad.txt": {Data: []byte("# name: x\n" + strings.Repeat("а\n", 30) + "б\teasy\t\t16+\n")}}); err == nil {
+		t.Error("an unknown mark")
+	}
+}

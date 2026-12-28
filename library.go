@@ -15,7 +15,8 @@ import (
 // Set is one word list or one directory of pictures.
 //
 //	words/<id>.txt            header lines "# name: …", "# lang: ru", "# adult: yes", "# order: 10", then one word per line;
-//	                          after the word can be a tab and the level (easy, normal, hard), a tab and the themes (a; b)
+//	                          after the word can be a tab and the level (easy, normal, hard), a tab and the themes (a; b),
+//	                          a tab and the mark 18+
 //	pictures/<id>/set.txt     the same header; every .webp .png .jpg file in the directory is a card
 type Set struct {
 	ID    string   `json:"id"`
@@ -28,8 +29,10 @@ type Set struct {
 	// words for each level (only a set with levels); is there a word with a theme
 	Levels map[string]int `json:"levels,omitempty"`
 	Themes bool           `json:"themes,omitempty"`
-	items  []item
-	order  string
+	// words with the mark 18+; Adult is the mark of the whole set and does not change the cards
+	AdultWords int `json:"adultWords,omitempty"`
+	items      []item
+	order      string
 }
 
 // item is a word or the path of a picture.
@@ -37,6 +40,7 @@ type item struct {
 	text, image string
 	key         string // equal for the same card in different sets
 	level       int
+	adult       bool
 	themes      []string
 	similar     []int64 // groups of similar words: one word of a group on a field
 }
@@ -66,6 +70,9 @@ func newSet(s Set, items []item) *Set {
 			s.Levels[levelNames[it.level-1]]++
 		}
 		s.Themes = s.Themes || len(it.themes) > 0
+		if it.adult {
+			s.AdultWords++
+		}
 	}
 	return &s
 }
@@ -102,6 +109,7 @@ func (l *Library) withWords(words []*Set) *Library {
 const (
 	maxWord   = 40
 	maxThemes = 20
+	adultMark = "18+"
 )
 
 func plainWord(line string) string {
@@ -127,7 +135,7 @@ func splitWords(text string) []item {
 	return words
 }
 
-// readSet reads the words of a file: word, level and themes, with a tab between them.
+// readSet reads the words of a file: word, level, themes and the mark 18+, with a tab between them.
 func readSet(text string) ([]item, error) {
 	var words []item
 	seen := map[string]bool{}
@@ -139,7 +147,8 @@ func readSet(text string) ([]item, error) {
 		}
 		it := one[0]
 		seen[it.key] = true
-		level, themes, _ := strings.Cut(more, "\t")
+		level, more, _ := strings.Cut(more, "\t")
+		themes, mark, _ := strings.Cut(more, "\t")
 		if level = strings.TrimSpace(level); level != "" {
 			if it.level = slices.Index(levelNames, level) + 1; it.level == 0 {
 				return nil, fmt.Errorf("the word %q has the unknown level %q", it.text, level)
@@ -150,6 +159,10 @@ func readSet(text string) ([]item, error) {
 				it.themes = append(it.themes, t)
 			}
 		}
+		if mark = strings.TrimSpace(mark); mark != "" && mark != adultMark {
+			return nil, fmt.Errorf("the word %q has the unknown mark %q", it.text, mark)
+		}
+		it.adult = mark != ""
 		if len(it.themes) > maxThemes {
 			return nil, fmt.Errorf("the word %q has more than %d themes", it.text, maxThemes)
 		}
@@ -262,13 +275,26 @@ func (l *Library) first(kind string) *Set {
 }
 
 // pool gives all different cards of the selected sets and levels, and the own words. If a selected set gives a word
-// a level, this level is also valid for the same word in a selected set without levels.
+// a level, this level is also valid for the same word in a selected set without levels. With NoAdult a word with the mark
+// 18+ in one selected set does not come from the other sets either; the own words always stay.
 func (l *Library) pool(s Settings) []item {
 	var pool []item
 	seen, off := map[string]bool{}, map[string]bool{} // off: the level of the word is not selected
+	adult := map[string]bool{}
+	if s.NoAdult {
+		for _, id := range s.Sets {
+			if set := l.byID[id]; set != nil && set.AdultWords > 0 {
+				for _, it := range set.items {
+					if it.adult {
+						adult[it.key] = true
+					}
+				}
+			}
+		}
+	}
 	add := func(items []item, leveled bool) {
 		for _, it := range items {
-			if it.level > 0 != leveled {
+			if it.level > 0 != leveled || adult[it.key] {
 				continue
 			}
 			if leveled && !slices.Contains(s.Levels, levelNames[it.level-1]) {
@@ -288,6 +314,7 @@ func (l *Library) pool(s Settings) []item {
 	}
 	if s.Kind == "words" {
 		clear(off) // the host wants the own words in any case
+		clear(adult)
 		add(splitWords(s.OwnWords), false)
 	}
 	return pool
