@@ -124,7 +124,10 @@ function takeName() {
   store.set('name', v);
   return true;
 }
-function message(text, canReturn) {
+function message(text, canReturn) { // the end of the room for this player
+  S = null; $('flash').hidden = true;
+  for (const d of document.querySelectorAll('dialog')) d.remove();
+  $('top').replaceChildren(h('span.grow'), langs());
   $('lost')?.remove();
   document.body.classList.remove('in-room');
   $('main').replaceChildren(h('section.box', null, h('h1', null, text),
@@ -423,15 +426,15 @@ function showHistory() {
 let lastBeep = -1;
 function tick() {
   const g = S?.game, passed = performance.now() - received;
-  const running_ = g && !g.winner && g.clockMs !== null;
+  const running_ = g && !g.winner && g.clockMs !== null, live = ws?.readyState === 1 && navigator.onLine; // without a connection the clock is only an estimate: no alarm
   const ms = running_ ? Math.max(0, g.clockMs - (g.paused ? 0 : passed)) : 0, sec = Math.ceil(ms / 1000);
   for (const e of document.querySelectorAll('.clock')) {
     const on = running_ && e.dataset.clock;
     e.textContent = on ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '';
     e.classList.toggle('late', !!on && sec <= 10);
-    e.classList.toggle('last', !!on && sec <= 5 && !g.paused);
+    e.classList.toggle('last', !!on && sec <= 5 && !g.paused && live);
   }
-  if (running_ && !g.paused && sec !== lastBeep) {
+  if (running_ && !g.paused && live && sec !== lastBeep) {
     const loud = me()?.team === g.turn ? 0.3 : 0.12; // the other team hears it too, but not so loud
     if (sec === 10) beep([880, 0, 0.12, loud, 'triangle'], [880, 0.2, 0.12, loud, 'triangle']);
     if (sec > 0 && sec <= 5) beep([sec > 3 ? 988 : 1319, 0, 0.15, loud, 'triangle'], ...(sec <= 3 ? [[1319, 0.25, 0.15, loud, 'triangle']] : []));

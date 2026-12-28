@@ -18,7 +18,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
     const p = await context.newPage();
     p.setDefaultTimeout(6000);
     p.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
-    p.on('console', (m) => { if (m.type() === 'error') problems.push(`${name}: ${m.text()}`); });
+    p.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('ERR_INTERNET_DISCONNECTED')) problems.push(`${name}: ${m.text()}`); });
     p.on('dialog', (d) => d.accept());
     return p;
   };
@@ -129,21 +129,21 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await host.click('.settings >> text=Картинки');
   await host.waitForSelector('.choice[aria-pressed=true]:has-text("Картинки")');
   const first = host.locator('.settings label.number:has-text("перш") input');
-  await first.fill('11');
+  await first.fill('18'); // also a slow computer needs time for the pictures
   await first.press('Tab');
   const captain = host.locator('.settings fieldset').last().locator('.number input').nth(1);
   await captain.fill('11');
   await captain.press('Tab');
+  for (const p of [host, red1]) await p.evaluate(() => { window.notes.length = 0; });
   await host.click('.start .go');
   await red2.waitForSelector('.card.pic img');
-  await red2.waitForFunction(() => [...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth > 0));
+  await red2.waitForFunction(() => [...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 12000 });
   await shot(host, '10-pictures-captain');
   await shot(red2, '11-pictures-phone');
   // the time of the captain ends: ten seconds, five ticks, a horn, the turn of the other team
-  for (const p of [host, red1]) await p.evaluate(() => { window.notes.length = 0; });
   // the last seconds and the message do not change the size of the page (no scrollbars that come and go), in both panels
   const jumps = (p) => p.evaluate(async () => {
-    const seen = new Set(), d = document.documentElement, end = performance.now() + 21500;
+    const seen = new Set(), d = document.documentElement, end = performance.now() + 29500;
     while (performance.now() < end) {
       if (document.querySelector('.clock.last') || !document.getElementById('flash').hidden)
         seen.add([d.scrollWidth - d.clientWidth, d.scrollHeight, ...[...document.querySelectorAll('.team, .hints, #bar')].map((e) => e.scrollWidth - e.clientWidth)].join());
@@ -152,7 +152,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
     return [...seen];
   });
   const measured = Promise.all([jumps(host), jumps(red2)]).then(([computer, phone]) => ({ computer, phone }));
-  await host.waitForSelector('.team .clock.last', { timeout: 9000 });
+  await host.waitForSelector('.team .clock.last', { timeout: 18000 });
   await shot(host, '12-last-seconds');
   await host.waitForSelector('#flash:has-text("Час вийшов!")', { timeout: 9000 });
   await shot(host, '13-time-is-over');
@@ -165,12 +165,18 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   for (const [who, sizes] of Object.entries(await measured))
     assert.equal(sizes.length, 1, `the page changes its size (${who}): ` + sizes.slice(0, 6).join(' | '));
   assert.equal(await host.evaluate(() => document.documentElement.scrollHeight - innerHeight), 0, 'the page is higher than the window');
-  await host.click('text=⏸');
-  await red1.waitForSelector('#board.is-paused');
 
-  // kick
+  // no countdown sounds for a player whose connection is lost and for a player who was removed
+  await red1.context().setOffline(true);
   await host.locator('#blue .players .tools button[title="Видалити з кімнати"]').first().click({ force: true });
   await blue1.waitForSelector('text=Ведущий удалил вас');
+  for (const p of [host, red1, blue1]) await p.evaluate(() => { window.notes.length = 0; });
+  await host.waitForFunction(() => window.notes.includes('triangle 1319'), null, { timeout: 14000 }).catch(async (e) => { for (const p of [host, red1, blue1]) console.log(await p.evaluate(() => [window.notes.join(), document.querySelector('#bar')?.innerText, [...document.querySelectorAll('.clock')].map((c) => c.textContent).join()].join(' / '))); throw e; });
+  assert.deepEqual(await red1.evaluate(() => window.notes), [], 'sounds without a connection');
+  assert.deepEqual(await blue1.evaluate(() => window.notes), [], 'sounds after the removal');
+  await red1.context().setOffline(false);
+  await host.click('text=⏸');
+  await red1.waitForSelector('#board.is-paused');
 
   const gone = await open('Х', 'uk-UA');
   await gone.goto(BASE + '/r/zzzzzz');
