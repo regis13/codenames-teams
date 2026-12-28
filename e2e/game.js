@@ -20,11 +20,19 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   const phone = { ...devices['iPhone 13'] };
   delete phone.defaultBrowserType;
 
+  // key by key, as a person: fill() would not see a handler that stops the keys
+  const type = async (p, field, text) => {
+    await p.locator(field).pressSequentially(text);
+    const v = await p.inputValue(field);
+    if (v !== text) throw new Error(`typed "${text}" in ${field}, but it contains "${v}"`);
+  };
+
   // the host makes a room
   const host = await open('', 'uk-UA');
   await host.goto(BASE);
   await shot(host, '01-start');
-  await host.fill('#name', 'Оля');
+  await type(host, '#name', 'Оля');
+  await type(host, '#code', 'abc234');
   await host.click('text=Створити гру');
   await host.waitForURL(/\/r\/[a-z0-9]{6}$/);
   const link = host.url();
@@ -32,7 +40,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   // the others come with the link
   const [red1, red2, blueCap, blue1] = await Promise.all([open('Ігор', 'uk-UA'), open('', 'ru-RU', phone), open('Алесь', 'be-BY'), open('Марк', 'ru-RU')]);
   await Promise.all([red1, red2, blueCap, blue1].map((p) => p.goto(link)));
-  await red2.fill('#name', 'Света');
+  await type(red2, '#name', 'Света');
   await red2.click('text=Войти');
   await host.click('#red >> text=Стати капітаном');
   await blueCap.click('#blue >> text=Стать капитаном');
@@ -59,7 +67,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   assert.equal(await red1.locator('#board .card.red, #board .card.blue, #board .card.black').count(), 0, 'players do not see the key');
   assert.equal(await host.locator('#board .card.black').count(), 1);
   if (await host.locator('#red.active').count() === 0) {
-    await blueCap.fill('#bar .hint', 'перша підказка');
+    await type(blueCap, '#bar .hint', 'перша підказка');
     await blueCap.click('#bar .go');
     await blue1.waitForSelector('#board.can-pick');
     await blue1.click('#bar .pass');
@@ -68,7 +76,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await shot(host, '04-captain');
   const index = (sel) => host.$$eval(sel, (a) => a.map((e) => Number(e.dataset.i)));
   const red = await index('#board .card.red:not(.open)');
-  await host.fill('#bar .hint', 'зимовий вечір');
+  await type(host, '#bar .hint', 'зимовий вечір');
   await blue1.click('#blue .name'); // a click of another player must not disturb the field of the captain
   assert.equal(await host.inputValue('#bar .hint'), 'зимовий вечір');
   await host.selectOption('#bar select', '1');
@@ -98,7 +106,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await shot(blueCap, '07-blue-captain');
 
   // the black card ends the game
-  await blueCap.fill('#bar .hint', 'ночь');
+  await type(blueCap, '#bar .hint', 'ночь');
   await blueCap.click('#bar .go');
   await blue1.waitForSelector('#board.can-pick');
   await card(blue1, (await index('#board .card.black'))[0]).click();

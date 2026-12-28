@@ -23,7 +23,7 @@ function h(tag, props, ...children) {
   e.className = classes.join(' ');
   for (const [k, v] of Object.entries(props || {})) {
     if (v === null || v === undefined || v === false) continue;
-    if (k.startsWith('on')) e[k] = v;
+    if (k.startsWith('on')) e[k] = (ev) => { v(ev); }; // no result: false would cancel the key or the click
     else if (k === 'class') e.className += ' ' + v;
     else if (k === 'value') e.value = v;
     else if (k === 'checked') e.checked = v;
@@ -152,7 +152,7 @@ function askName() {
   $('top').replaceChildren(h('span.grow'), langs());
   const go = () => takeName() && enterRoom();
   $('main').replaceChildren(h('section.box', null, h('h1', null, t('title')), nameField(), h('button.big.go', { onclick: go }, t('join'))));
-  $('name').onkeydown = (e) => e.key === 'Enter' && go();
+  $('name').onkeydown = (e) => { if (e.key === 'Enter') go(); };
   $('name').focus();
 }
 
