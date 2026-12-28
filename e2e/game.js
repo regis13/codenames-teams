@@ -56,6 +56,13 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await blue1.click('#blue >> text=Стать игроком'); // teams are free before the start
   await host.waitForSelector('.start .go:not([disabled])');
 
+  // each player sees the own name and team at once
+  for (const [p, team, name] of [[host, 'red', 'Оля'], [red2, 'red', 'Света'], [blue1, 'blue', 'Марк']]) {
+    assert.deepEqual(await p.locator('.player.self .name').allInnerTexts(), [name]);
+    assert.equal(await p.locator(`#${team} .player.self`).count(), 1);
+    assert.equal(await p.locator(`.nick.${team}`).count(), 1);
+  }
+
   // settings
   assert.equal(await red1.locator('.settings input:not([disabled])').count(), 0, 'only the host changes the settings');
   await host.click('.settings >> text=6 × 6');

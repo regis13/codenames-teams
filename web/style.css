@@ -44,7 +44,11 @@ textarea { width: 100%; }
 .players { display: flex; flex-direction: column; gap: .25rem; align-items: flex-start; }
 .player { display: flex; align-items: center; gap: .4rem; min-width: 0; max-width: 100%; }
 .player .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.player.self .name { font-weight: 700; }
+.player.self { background: color-mix(in srgb, var(--c, #7d828c) 72%, #000); color: #fff; font-weight: 700; padding: .25em .55em; margin-left: -.35em; border-radius: 8px; box-shadow: 0 0 0 2px #fffc; }
+.seat .player.self { margin-left: .15em; }
+.you { font-size: .75em; font-weight: 700; background: #fff; color: #1b1d22; border-radius: 5px; padding: 0 .4em; }
+.nick.red { --c: var(--red); } .nick.blue { --c: var(--blue); }
+.nick.red, .nick.blue { background: color-mix(in srgb, var(--c) 72%, #000); color: #fff; font-weight: 700; }
 .player.away { opacity: .45; }
 .tools { opacity: .35; white-space: nowrap; } .player:hover .tools, .tools:focus-within { opacity: 1; }
 .tools .flat { padding: .1em .35em; }

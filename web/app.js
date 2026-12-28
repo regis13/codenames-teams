@@ -171,14 +171,14 @@ function enterRoom() {
 function render(old) {
   $('lost')?.remove();
   sounds(old);
-  paint('top', [S.room, me().name, muted, !!S.game, S.wins], () => [
+  paint('top', [S.room, me().name, me().team, muted, !!S.game, S.wins], () => [
     home ? h('a.flat', { href: home, title: t('allGames') }, '←') : '',
     h('button.flat', { onclick: copyLink, title: t('copy') }, '🔗 ', h('b', null, S.room)),
     h('span.wins', { title: t('score') }, h('b.r', null, S.wins.red), ' : ', h('b.b', null, S.wins.blue)),
     h('span.grow'),
     S.game ? h('button.flat', { onclick: showHistory, title: t('history'), 'aria-label': t('history') }, '☰') : '',
     h('button.flat', { onclick: () => { muted = !muted; store.set('muted', muted ? '1' : '0'); render(S); }, title: t('sound'), 'aria-label': t('sound') }, muted ? '🔇' : '🔊'),
-    h('button.flat', { onclick: rename, title: t('rename') }, '✎ ', me().name),
+    h('button.flat.nick', { class: me().team, onclick: rename, title: t('rename') }, '✎ ', me().name),
     langs()]);
   for (const team of ['red', 'blue']) teamPanel(team);
   watchers();
@@ -228,7 +228,7 @@ function rename() {
 function playerRow(p) {
   const tools = isHost() && p.id !== S.you;
   return h('div.player', { class: (p.online ? '' : 'away ') + (p.id === S.you ? 'self' : ''), title: p.online ? null : t('away') },
-    dot(p.id), h('span.name', null, p.name),
+    dot(p.id), h('span.name', null, p.name), p.id === S.you ? h('span.you', null, t('you')) : '',
     p.id === S.host ? h('span', { title: t('host') }, '★') : '',
     p.saw && !p.captain ? h('span', { title: t('saw') }, '👁') : '',
     tools ? h('span.tools', null,
