@@ -589,3 +589,114 @@ func TestInvisibleCharactersInHints(t *testing.T) {
 		t.Fatal("two forms of the same letter are different")
 	}
 }
+
+func leveled(t *testing.T) *Library {
+	t.Helper()
+	b := "# name: Levels\n# lang: ru\n"
+	for i := range 400 {
+		b += fmt.Sprintf("л%d\teasy\tТ%d\nс%d\tnormal\tТ%d; Х\nт%d\thard\n", i, i%30, i, i%30, i)
+	}
+	plain := "# name: Plain\nл1\n"
+	for i := range 400 {
+		plain += fmt.Sprintf("п%d\n", i)
+	}
+	lib, err := loadLibrary(fstest.MapFS{"words/lev.txt": {Data: []byte(b)}, "words/plain.txt": {Data: []byte(plain)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lib
+}
+
+func TestLevelsAndMix(t *testing.T) {
+	lib := leveled(t)
+	if s := lib.byID["lev"]; s.Levels["hard"] != 400 || !s.Themes || lib.byID["plain"].Levels != nil || lib.byID["plain"].Themes {
+		t.Fatalf("%+v", s)
+	}
+	for _, c := range []struct {
+		mix    string
+		levels []string
+		sets   []string
+		want   [4]float64 // plain, easy, normal, hard
+	}{
+		{"even", levelNames, []string{"lev"}, [4]float64{0, 1. / 3, 1. / 3, 1. / 3}},
+		{"easier", levelNames, []string{"lev"}, [4]float64{0, .5, .3, .2}},
+		{"harder", levelNames, []string{"lev"}, [4]float64{0, .2, .3, .5}},
+		{"harder", []string{"easy", "hard"}, []string{"lev"}, [4]float64{0, .3, 0, .7}},
+		{"easier", []string{"hard"}, []string{"lev"}, [4]float64{0, 0, 0, 1}},
+		{"harder", []string{"normal", "hard"}, []string{"lev", "plain"}, [4]float64{401. / 1201, 0, 800. / 1201 * .3, 800. / 1201 * .7}},
+	} {
+		s := defaultSettings(lib)
+		s.Mix, s.Levels, s.Sets = c.mix, c.levels, c.sets
+		if err := s.check(lib); err != nil {
+			t.Fatal(err)
+		}
+		var n [4]float64
+		for range 1000 {
+			for _, it := range deal(lib.pool(s), 25, s, map[string]bool{}) {
+				n[it.level] += 1. / 25000
+			}
+		}
+		for i := range n {
+			if d := n[i] - c.want[i]; d > .03 || d < -.03 || c.want[i] == 0 && n[i] > 0 {
+				t.Errorf("%s %v: %v, want %v", c.mix, c.levels, n, c.want)
+				break
+			}
+		}
+	}
+}
+
+func TestDealRepeatsAndThemes(t *testing.T) {
+	lib := leveled(t)
+	s := defaultSettings(lib)
+	s.Sets, s.Levels, s.Mix = []string{"lev"}, []string{"easy", "normal"}, "even"
+	used := map[string]bool{}
+	for game := range 40 { // 1000 cards from 800: the levels begin again
+		seen, themes := map[string]bool{}, map[string]int{}
+		for _, it := range deal(lib.pool(s), 25, s, used) {
+			if seen[it.key] {
+				t.Fatal("two equal cards on a field: ", it.text)
+			}
+			seen[it.key] = true
+			for _, th := range it.themes {
+				themes[th]++
+			}
+		}
+		if len(seen) != 25 {
+			t.Fatal(len(seen))
+		}
+		for th, n := range themes {
+			if n > 3 && th != "Х" { // each normal word has the theme Х: the limit is not possible there
+				t.Errorf("game %d: %d × %s", game, n, th)
+			}
+		}
+	}
+	// no repeats before a level is empty
+	used, seen := map[string]bool{}, map[string]bool{}
+	s.Levels = []string{"easy"}
+	for range 16 {
+		for _, it := range deal(lib.pool(s), 25, s, used) {
+			if seen[it.key] {
+				t.Fatal("repeated: ", it.text)
+			}
+			seen[it.key] = true
+		}
+	}
+	// the last cards of the pool: all of them, one time each
+	if got := deal(lib.pool(s)[:25], 25, s, used); len(got) != 25 {
+		t.Fatal(len(got))
+	}
+}
+
+func TestLevelSettings(t *testing.T) {
+	lib := leveled(t)
+	for name, f := range map[string]func(*Settings){
+		"mix": func(s *Settings) { s.Mix = "x" }, "no level": func(s *Settings) { s.Levels = nil }, "level": func(s *Settings) { s.Levels = []string{"easy", "x"} }} {
+		s := defaultSettings(lib)
+		if f(&s); s.check(lib) == nil {
+			t.Error(name)
+		}
+	}
+	if _, err := loadLibrary(fstest.MapFS{"words/bad.txt": {Data: []byte("# name: x\n" + strings.Repeat("а\n", 30) + "б\tэasy\n")}}); err == nil {
+		t.Error("an unknown level")
+	}
+}

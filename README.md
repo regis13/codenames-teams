@@ -9,6 +9,7 @@ One small Go program, no database, no accounts. The page is in Ukrainian and Rus
 - **Limit of guesses** (number + 1) and **timer**: each can be changed or switched off.
 - **Field:** 5×5, 6×6 or any size from 3×3 to 8×8; the number of coloured cards is automatic or your own.
 - **Card sets:** words in several languages, pictures, own words; several sets can be mixed. Cards do not repeat in a room until all were used.
+- **Levels and themes:** a set can give each word a level and themes. The host selects the levels and their mix (easier, equal, harder); a field has at most 3 words of one theme (5 × 5).
 - **Host of the room:** settings, start, pause, shuffle of the teams, removal of players.
 - Only captains receive the colours of closed cards from the server. After a lost connection a player returns to the same place.
 
@@ -27,7 +28,8 @@ Games are only in the memory: a restart ends them.
 
 ## Card sets
 
-    words/<id>.txt          "# name: …", "# lang: uk", "# order: 10", "# adult: yes" (optional), then one word per line
+    words/<id>.txt          "# name: …", "# lang: uk", "# order: 10", "# adult: yes" (optional), then one word per line;
+                            after a word can be a tab and its level (easy, normal, hard), then a tab and its themes ("a; b")
     pictures/<id>/set.txt   the same header; each .webp, .png or .jpg file of the directory is a card (square, about 512 px)
 
 An id contains `a-z`, `0-9` and `-`. A set in `/data` replaces a built-in set with the same id. The program does not start with an incorrect set.

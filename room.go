@@ -374,7 +374,7 @@ func (r *Room) act(p *Player, a Action, now time.Time) error {
 			return errLocked
 		}
 		s := r.settings
-		s.Sets = slices.Clone(s.Sets) // the decoder writes into the old array
+		s.Sets, s.Levels = slices.Clone(s.Sets), slices.Clone(s.Levels) // the decoder writes into the old array
 		if len(a.Settings) == 0 || json.Unmarshal(a.Settings, &s) != nil {
 			return errSettings
 		}
@@ -524,20 +524,9 @@ func (r *Room) start(now time.Time) error {
 	if len(pool) < n {
 		return errFew
 	}
-	key := func(c Card) string { return c.Image + "|" + normalize(c.Text) }
-	var fresh []Card
-	for _, c := range pool {
-		if !r.used[key(c)] {
-			fresh = append(fresh, c)
-		}
-	}
-	if len(fresh) < n {
-		r.used, fresh = map[string]bool{}, pool
-	}
-	rand.Shuffle(len(fresh), func(i, j int) { fresh[i], fresh[j] = fresh[j], fresh[i] })
-	cards := append([]Card(nil), fresh[:n]...)
-	for _, c := range cards {
-		r.used[key(c)] = true
+	cards := make([]Card, 0, n)
+	for _, it := range deal(pool, n, r.settings, r.used) {
+		cards = append(cards, Card{Text: it.text, Image: it.image})
 	}
 	r.game = newGame(r.settings, cards, now)
 	r.bound = map[string]Color{}

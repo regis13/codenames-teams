@@ -417,11 +417,24 @@ function lobby() {
     const setBox = (x) => h('label.set', { title: x.kind === 'words' ? x.some.join(', ') : null },
       h('input', { type: 'checkbox', disabled: off, checked: s.sets.includes(x.id), onchange: (e) => change({ sets: e.target.checked ? [...s.sets, x.id] : s.sets.filter((y) => y !== x.id) }) }),
       h('span', null, x.name, x.adult ? h('b.adult', null, t('adult')) : ''), h('small', null, x.size));
+    // levels, mix and themes: only for the selected sets that have them
+    const chosen = list.filter((x) => s.sets.includes(x.id)), names = ['easy', 'normal', 'hard'];
+    const levels = names.filter((l) => chosen.some((x) => x.levels?.[l])), on = levels.filter((l) => s.levels.includes(l));
+    const level = (l) => h('label.check', null, h('input', { type: 'checkbox', disabled: off || (on.length === 1 && on[0] === l), checked: s.levels.includes(l),
+      onchange: (e) => change({ levels: names.filter((n) => (n === l ? e.target.checked : s.levels.includes(n))) }) }),
+      t(l), h('small.dim', null, chosen.reduce((n, x) => n + (x.levels?.[l] || 0), 0)));
+    const shares = { easier: { 2: [70, 30], 3: [50, 30, 20] }, harder: { 2: [30, 70], 3: [20, 30, 50] } }[s.mix]?.[on.length]; // as mixShares in deal.go
+    const extras = [
+      levels.length ? h('div.row.levels', null, h('span', null, t('levels')), levels.map(level)) : '',
+      on.length > 1 ? [h('div.row.mixes', null, h('span', null, t('mix')), ['easier', 'even', 'harder'].map((m) => choice('mix', m, t(m)))),
+        h('p.dim', null, t('mixHelp', shares ? on.map((l, i) => `${t(l)} ${shares[i]} %`).join(', ') : t('mixEven')))] : '',
+      chosen.some((x) => x.themes) ? check('themes', t('themes', Math.ceil(3 * all / 25))) : ''];
     return [
       h('details.settings', { open: unfolded.settings ?? !S.game, ontoggle: (e) => { unfolded.settings = e.target.open; } }, h('summary', null, t('settings')),
         off ? h('p.dim', null, t('onlyHost', player(S.host)?.name)) : '',
         h('fieldset', null, h('legend', null, t('cards')), h('div.row', null, kind('words'), kind('pictures')),
           groups.map((g) => [s.kind === 'words' ? h('h3', null, TEXT[LANG].langs[g] || g) : '', h('div.sets', null, list.filter((x) => (x.lang || '') === g).map(setBox))]),
+          extras,
           s.kind === 'words' ? h('details', { open: !!unfolded.own, ontoggle: (e) => { e.stopPropagation(); unfolded.own = e.target.open; } }, h('summary', null, t('ownWords'), S.own ? ` (${S.own})` : ''), host ? ownWords() : h('p.dim', null, t('ownCount', S.own))) : h('p.dim', null, t('zoomHelp')),
           h('p', { class: S.pool < all ? 'bad' : 'dim' }, t('pool', S.pool))),
         h('fieldset', null, h('legend', null, t('size')), h('div.row', null, size(5, 5), size(6, 6), number('rows', t('rows'), 8, 3), number('cols', t('cols'), 8, 3)),

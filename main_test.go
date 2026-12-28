@@ -302,3 +302,28 @@ func TestAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedSettings(t *testing.T) {
+	hub := &Hub{lib: testLibrary(t, 60), rooms: map[string]*Room{}}
+	s := httptest.NewServer(hub.handler())
+	defer s.Close()
+	settings := func(body string) Settings {
+		t.Helper()
+		return hub.rooms[createRoom(t, browser(), s.URL, body)].settings
+	}
+	first := settings("{}")
+	if len(first.Sets) != 1 || len(first.Levels) != 3 || first.Mix != "even" || !first.Themes {
+		t.Fatalf("%+v", first)
+	}
+	// saved by an earlier version, with a set that does not exist now: only this set is forgotten
+	old := settings(`{"kind":"words","sets":["gone","` + first.Sets[0] + `"],"rows":6,"cols":6,"autoCards":true,"hintMode":"text"}`)
+	if old.Rows != 6 || old.HintMode != "text" || len(old.Sets) != 1 || old.Sets[0] != first.Sets[0] || len(old.Levels) != 3 {
+		t.Fatalf("%+v", old)
+	}
+	if only := settings(`{"sets":["gone"],"rows":4}`); only.Rows != 4 || len(only.Sets) != 1 || only.Sets[0] != first.Sets[0] {
+		t.Fatalf("%+v", only)
+	}
+	if bad := settings(`{"rows":4,"cols":"x"}`); bad.Rows != 5 {
+		t.Fatalf("%+v", bad)
+	}
+}

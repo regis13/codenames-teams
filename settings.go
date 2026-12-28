@@ -17,6 +17,9 @@ const (
 type Settings struct {
 	Kind        string   `json:"kind"` // words, pictures
 	Sets        []string `json:"sets"`
+	Levels      []string `json:"levels"`   // of the sets that have levels
+	Mix         string   `json:"mix"`      // easier, even, harder: the shares of the levels
+	Themes      bool     `json:"themes"`   // few cards of one theme on a field
 	OwnWords    string   `json:"ownWords"` // one per line; used with kind "words" when it is not empty
 	Rows        int      `json:"rows"`
 	Cols        int      `json:"cols"`
@@ -34,7 +37,7 @@ type Settings struct {
 }
 
 func defaultSettings(lib *Library) Settings {
-	s := Settings{Kind: "words", Rows: 5, Cols: 5, AutoCards: true, Base: 8, Extra: 1, Black: 1, HintMode: "word", Limit: true,
+	s := Settings{Kind: "words", Levels: slices.Clone(levelNames), Mix: "even", Themes: true, Rows: 5, Cols: 5, AutoCards: true, Base: 8, Extra: 1, Black: 1, HintMode: "word", Limit: true,
 		Timer: true, FirstTime: 120, CaptainTime: 60, TeamTime: 60, BonusTime: 15}
 	if set := lib.first("words"); set != nil {
 		s.Sets = []string{set.ID}
@@ -56,9 +59,19 @@ func (s *Settings) check(lib *Library) error {
 	between := func(v, low, high int) bool { return v >= low && v <= high }
 	if s.Kind != "words" && s.Kind != "pictures" || s.HintMode != "word" && s.HintMode != "text" ||
 		!between(s.Rows, minSide, maxSide) || !between(s.Cols, minSide, maxSide) ||
-		len(s.Sets) > maxSets || len(s.OwnWords) > maxOwnText {
+		mixShares[s.Mix] == nil || len(s.Levels) == 0 || len(s.Sets) > maxSets || len(s.OwnWords) > maxOwnText {
 		return errSettings
 	}
+	var levels []string // without repeats, the easiest first
+	for _, name := range levelNames {
+		if slices.Contains(s.Levels, name) {
+			levels = append(levels, name)
+		}
+	}
+	if len(levels) != len(s.Levels) {
+		return errSettings
+	}
+	s.Levels = levels
 	for _, t := range []int{s.FirstTime, s.CaptainTime, s.TeamTime, s.BonusTime} {
 		if !between(t, 0, maxSeconds) {
 			return errSettings

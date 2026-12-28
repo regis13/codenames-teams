@@ -262,8 +262,16 @@ func (h *Hub) handler() http.Handler {
 			return
 		}
 		s := defaultSettings(h.lib)
-		var saved Settings
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMessage)).Decode(&saved) == nil && saved.check(h.lib) == nil {
+		saved := s // a setting that the browser does not know yet keeps its default
+		saved.Sets, saved.Levels = slices.Clone(s.Sets), slices.Clone(s.Levels)
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMessage)).Decode(&saved)
+		if known := len(saved.Sets); known > 0 { // forget the sets that do not exist now
+			saved.Sets = slices.DeleteFunc(saved.Sets, func(id string) bool { return h.lib.byID[id] == nil })
+			if set := h.lib.first(saved.Kind); len(saved.Sets) == 0 && set != nil {
+				saved.Sets = []string{set.ID}
+			}
+		}
+		if err == nil && saved.check(h.lib) == nil {
 			s = saved // the last settings of this host
 		}
 		room := h.create(s, h.address(r))

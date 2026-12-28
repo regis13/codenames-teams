@@ -12,7 +12,8 @@ import (
 
 // Set is one word list or one directory of pictures.
 //
-//	words/<id>.txt            header lines "# name: …", "# lang: ru", "# adult: yes", "# order: 10", then one word per line
+//	words/<id>.txt            header lines "# name: …", "# lang: ru", "# adult: yes", "# order: 10", then one word per line;
+//	                          after the word can be a tab and the level (easy, normal, hard), a tab and the themes (a; b)
 //	pictures/<id>/set.txt     the same header; every .webp .png .jpg file in the directory is a card
 type Set struct {
 	ID    string   `json:"id"`
@@ -22,8 +23,19 @@ type Set struct {
 	Adult bool     `json:"adult,omitempty"`
 	Size  int      `json:"size"`
 	Some  []string `json:"some"` // examples
-	items []string
-	order string
+	// words for each level (only a set with levels); is there a word with a theme
+	Levels map[string]int `json:"levels,omitempty"`
+	Themes bool           `json:"themes,omitempty"`
+	items  []item
+	order  string
+}
+
+// item is a word or the path of a picture.
+type item struct {
+	text, image string
+	key         string // equal for the same card in different sets
+	level       int
+	themes      []string
 }
 
 // Library holds the sets of all data directories. A later directory replaces a set with the same id.
@@ -35,23 +47,55 @@ type Library struct {
 
 const maxWord = 40
 
+func plainWord(line string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' || r == '\u00ad' {
+			return -1
+		}
+		return r
+	}, line)), " ")
+}
+
 // splitWords reads one word (or expression) per line, without empty lines and repeats.
-func splitWords(text string) []string {
-	var words []string
+func splitWords(text string) []item {
+	var words []item
 	seen := map[string]bool{}
 	for line := range strings.Lines(text) {
-		w := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) && r != '\t' || r == '\u00ad' {
-				return -1
-			}
-			return r
-		}, line)), " ")
+		w := plainWord(line)
 		if key := normalize(w); w != "" && !strings.HasPrefix(w, "#") && len([]rune(w)) <= maxWord && !seen[key] {
 			seen[key] = true
-			words = append(words, w)
+			words = append(words, item{text: w, key: "|" + key})
 		}
 	}
 	return words
+}
+
+// readSet reads the words of a file: word, level and themes, with a tab between them.
+func readSet(text string) ([]item, error) {
+	var words []item
+	seen := map[string]bool{}
+	for line := range strings.Lines(text) {
+		word, more, _ := strings.Cut(line, "\t")
+		one := splitWords(word)
+		if len(one) == 0 || seen[one[0].key] {
+			continue
+		}
+		it := one[0]
+		seen[it.key] = true
+		level, themes, _ := strings.Cut(more, "\t")
+		if level = strings.TrimSpace(level); level != "" {
+			if it.level = slices.Index(levelNames, level) + 1; it.level == 0 {
+				return nil, fmt.Errorf("the word %q has the unknown level %q", it.text, level)
+			}
+		}
+		for t := range strings.SplitSeq(themes, ";") {
+			if t = plainWord(t); t != "" {
+				it.themes = append(it.themes, t)
+			}
+		}
+		words = append(words, it)
+	}
+	return words, nil
 }
 
 func header(text string) map[string]string {
@@ -78,14 +122,24 @@ func validID(id string) bool {
 
 func loadLibrary(dirs ...fs.FS) (*Library, error) {
 	l := &Library{byID: map[string]*Set{}, pics: map[string]fs.FS{}}
-	add := func(id, kind, meta string, items []string) error {
+	add := func(id, kind, meta string, items []item) error {
 		h := header(meta)
 		if !validID(id) || h["name"] == "" || len(items) < 9 {
 			return fmt.Errorf("set %q: needs a simple id, a name and 9 or more cards (it has %d)", id, len(items))
 		}
 		s := &Set{ID: id, Kind: kind, Name: h["name"], Lang: h["lang"], Adult: h["adult"] == "yes", Size: len(items), items: items, order: h["order"]}
 		for i := range 6 {
-			s.Some = append(s.Some, items[i*(len(items)-1)/5])
+			it := items[i*(len(items)-1)/5]
+			s.Some = append(s.Some, it.text+it.image)
+		}
+		for _, it := range items {
+			if it.level > 0 {
+				if s.Levels == nil {
+					s.Levels = map[string]int{}
+				}
+				s.Levels[levelNames[it.level-1]]++
+			}
+			s.Themes = s.Themes || len(it.themes) > 0
 		}
 		l.byID[id] = s
 		return nil
@@ -97,8 +151,12 @@ func loadLibrary(dirs ...fs.FS) (*Library, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := add(strings.TrimSuffix(path.Base(file), ".txt"), "words", string(text), splitWords(string(text))); err != nil {
-				return nil, err
+			items, err := readSet(string(text))
+			if err == nil {
+				err = add(strings.TrimSuffix(path.Base(file), ".txt"), "words", string(text), items)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", file, err)
 			}
 		}
 		metas, _ := fs.Glob(dir, "pictures/*/set.txt")
@@ -112,11 +170,11 @@ func loadLibrary(dirs ...fs.FS) (*Library, error) {
 			if err != nil {
 				return nil, err
 			}
-			var items []string
+			var items []item
 			entries, _ := fs.ReadDir(sub, ".")
 			for _, e := range entries {
 				if ext := path.Ext(e.Name()); !e.IsDir() && (ext == ".webp" || ext == ".png" || ext == ".jpg") {
-					items = append(items, id+"/"+e.Name())
+					items = append(items, item{image: id + "/" + e.Name(), key: id + "/" + e.Name()})
 				}
 			}
 			if err := add(id, "pictures", string(meta), items); err != nil {
@@ -151,36 +209,30 @@ func (l *Library) first(kind string) *Set {
 	return nil
 }
 
-// pool gives all different cards of the selected sets.
-func (l *Library) pool(s Settings) []Card {
-	var pool []Card
+// pool gives all different cards of the selected sets and levels. A word with a level comes before the same word without one.
+func (l *Library) pool(s Settings) []item {
+	var pool []item
 	seen := map[string]bool{}
-	add := func(item string) {
-		key := item
-		if s.Kind == "words" {
-			key = normalize(item)
-		}
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		if s.Kind == "words" {
-			pool = append(pool, Card{Text: item})
-		} else {
-			pool = append(pool, Card{Image: item})
+	add := func(items []item, leveled bool) {
+		for _, it := range items {
+			if it.level > 0 != leveled || leveled && !slices.Contains(s.Levels, levelNames[it.level-1]) {
+				continue
+			}
+			if !seen[it.key] {
+				seen[it.key] = true
+				pool = append(pool, it)
+			}
 		}
 	}
-	for _, id := range s.Sets {
-		if set := l.byID[id]; set != nil && set.Kind == s.Kind {
-			for _, item := range set.items {
-				add(item)
+	for _, leveled := range []bool{true, false} {
+		for _, id := range s.Sets {
+			if set := l.byID[id]; set != nil && set.Kind == s.Kind {
+				add(set.items, leveled)
 			}
 		}
 	}
 	if s.Kind == "words" {
-		for _, w := range splitWords(s.OwnWords) {
-			add(w)
-		}
+		add(splitWords(s.OwnWords), false)
 	}
 	return pool
 }

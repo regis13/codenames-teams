@@ -85,6 +85,28 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await shot(red2, '03-lobby-phone');
   await host.click('.settings >> text=5 × 5');
 
+  // levels and themes: only for a set that has them (e2e/data)
+  const box = (text) => host.locator(`.settings label:has-text("${text}") input`);
+  assert.equal(await host.locator('.levels').count(), 0, 'the usual set has no levels');
+  await box('Рівні (тест)').check();
+  await box('Обычные слова').uncheck();
+  await host.waitForSelector('.mixes');
+  assert.match(await host.locator('.settings').innerText(), /не більше 3 слів/);
+  await host.click('.mixes >> text=складніше');
+  await box('легкі').uncheck();
+  await red1.waitForFunction(() => S.settings.mix === 'harder' && S.settings.levels.join() === 'normal,hard' && S.pool === 80);
+  await host.waitForSelector('text=середні 30 %, складні 70 %');
+  await shot(host, '02-levels');
+  await box('середні').uncheck();
+  await host.waitForSelector('.mixes', { state: 'detached' });
+  assert.equal(await box('складні').isDisabled(), true, 'one level stays');
+  await box('легкі').check();
+  await box('середні').check();
+  await red1.waitForFunction(() => S.settings.levels.length === 3 && S.pool === 120);
+  await box('Обычные слова').check();
+  await box('Рівні (тест)').uncheck();
+  await red1.waitForFunction(() => S.settings.sets.join() === 'ru-basic');
+
   // the game; the first team is random
   await host.click('.start .go');
   await host.waitForSelector('#board .card');
