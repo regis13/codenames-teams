@@ -354,7 +354,7 @@ func TestTeamsDuringTheGame(t *testing.T) {
 	x.ok("w", Action{Type: "team", Team: Blue}) // a late player selects once
 	x.no(errLocked, "w", Action{Type: "team", Team: Red})
 	x.no(errLocked, "rc", Action{Type: "shuffle"})
-	x.no(errLocked, "rc", Action{Type: "settings", Settings: &x.r.settings})
+	x.no(errLocked, "rc", Action{Type: "settings", Settings: raw(x.r.settings)})
 	x.r.disconnect(x.p["bc"], x.c["bc"])
 	x.wait(graceTime)
 	x.ok("w", Action{Type: "captain", Team: Blue}) // the seat of an absent captain
@@ -386,6 +386,28 @@ func TestHints(t *testing.T) {
 	x.no(errPhase, "rc", Action{Type: "hint", Text: "ещё", Number: 1})
 }
 
+func raw(s Settings) json.RawMessage {
+	b, _ := json.Marshal(s)
+	return b
+}
+
+func TestOnlySentSettingsChange(t *testing.T) {
+	x := newTable(t, nil)
+	x.ok("rc", Action{Type: "settings", Settings: json.RawMessage(`{"firstTime":11,"ownWords":"а\nб"}`)})
+	x.ok("rc", Action{Type: "settings", Settings: json.RawMessage(`{"captainTime":12}`)})
+	if s := x.r.settings; s.FirstTime != 11 || s.CaptainTime != 12 || s.TeamTime != 60 || s.OwnWords != "а\nб" || len(s.Sets) != 1 {
+		t.Fatalf("%+v", s)
+	}
+	for _, bad := range []string{`{"sets":["nope"]}`, `{"rows":"x"}`, `[]`, ``} {
+		if err := x.r.do(x.p["rc"], Action{Type: "settings", Settings: json.RawMessage(bad)}); err == nil {
+			t.Fatal(bad)
+		}
+		if s := x.r.settings; s.Sets[0] != "test" || s.Rows != 5 {
+			t.Fatalf("a refused change stays: %+v", s)
+		}
+	}
+}
+
 func TestSettings(t *testing.T) {
 	x := newTable(t, nil)
 	try := func(want string, f func(*Settings)) {
@@ -393,7 +415,7 @@ func TestSettings(t *testing.T) {
 		s := x.r.settings
 		f(&s)
 		x.drain()
-		if err := x.r.do(x.p["rc"], Action{Type: "settings", Settings: &s}); (err == nil) != (want == "") || err != nil && err.Error() != want {
+		if err := x.r.do(x.p["rc"], Action{Type: "settings", Settings: raw(s)}); (err == nil) != (want == "") || err != nil && err.Error() != want {
 			t.Fatalf("got %v, want %q", err, want)
 		}
 	}
@@ -421,12 +443,12 @@ func TestOwnWordsStaySecretAndNoRepeats(t *testing.T) {
 	for i := range 50 {
 		s.OwnWords += fmt.Sprintf("Тайна%d\n тайна%d \n", i, i)
 	}
-	x.ok("rc", Action{Type: "settings", Settings: &s})
+	x.ok("rc", Action{Type: "settings", Settings: raw(s)})
 	if v := x.view("rc"); v.Own != 50 || v.Pool != 50 || v.Settings.OwnWords != "" {
 		t.Fatal(v.Own, v.Pool)
 	}
 	s.OwnWords = ""
-	x.ok("rc", Action{Type: "settings", Settings: &s, KeepOwn: true})
+	x.ok("rc", Action{Type: "settings", Settings: json.RawMessage(`{"timer":true}`)})
 	seen := map[string]bool{}
 	for range 2 {
 		x.ok("rc", Action{Type: "start"})

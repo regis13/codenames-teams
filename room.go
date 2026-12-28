@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -327,16 +328,15 @@ func (r *Room) remove(p *Player) {
 }
 
 type Action struct {
-	Type     string    `json:"type"`
-	Name     string    `json:"name"`
-	Team     Color     `json:"team"`
-	Player   string    `json:"player"`
-	Text     string    `json:"text"`
-	Number   int       `json:"number"`
-	Card     int       `json:"card"`
-	On       bool      `json:"on"`
-	Settings *Settings `json:"settings"`
-	KeepOwn  bool      `json:"keepOwn"` // the settings do not contain the own words; keep them
+	Type     string          `json:"type"`
+	Name     string          `json:"name"`
+	Team     Color           `json:"team"`
+	Player   string          `json:"player"`
+	Text     string          `json:"text"`
+	Number   int             `json:"number"`
+	Card     int             `json:"card"`
+	On       bool            `json:"on"`
+	Settings json.RawMessage `json:"settings"` // only the changed fields
 }
 
 func (r *Room) do(p *Player, a Action) error {
@@ -371,12 +371,10 @@ func (r *Room) act(p *Player, a Action, now time.Time) error {
 		if r.running() {
 			return errLocked
 		}
-		if a.Settings == nil {
+		s := r.settings
+		s.Sets = slices.Clone(s.Sets) // the decoder writes into the old array
+		if len(a.Settings) == 0 || json.Unmarshal(a.Settings, &s) != nil {
 			return errSettings
-		}
-		s := *a.Settings
-		if a.KeepOwn {
-			s.OwnWords = r.settings.OwnWords
 		}
 		if err := s.check(r.lib); err != nil {
 			return err

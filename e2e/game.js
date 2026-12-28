@@ -155,7 +155,20 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await first.press('Tab');
   const captain = host.locator('.settings fieldset').last().locator('.number input').nth(1);
   await captain.fill('11');
+  await blue1.click('text=Стать зрителем'); // the settings are painted again
+  await host.waitForSelector('.start .go[disabled]');
+  assert.equal(await captain.inputValue(), '11', 'a typed number disappears');
   await captain.press('Tab');
+  await blue1.click('#blue >> text=Стать игроком');
+  await host.waitForSelector('.start .go:not([disabled])');
+  // two changes at once: both stay
+  await host.evaluate(() => { change({ rows: 4 }); change({ cols: 6 }); });
+  await red1.waitForFunction(() => S.settings.rows === 4 && S.settings.cols === 6);
+  await host.evaluate(() => { change({ rows: 5 }); change({ cols: 5 }); });
+  await red1.waitForFunction(() => { const s = S.settings; return s.rows === 5 && s.cols === 5 && s.firstTime === 18 && s.captainTime === 11; });
+  await host.evaluate(() => change({ autoCards: false, base: 31 })); // too many cards: the page shows the old value again
+  await host.waitForSelector('#toast.show');
+  assert.equal(await host.evaluate(() => S.settings.base), 8);
   for (const p of [host, red1]) await p.evaluate(() => { window.notes.length = 0; });
   await host.click('.start .go');
   await red2.waitForSelector('.card.pic img');

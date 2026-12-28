@@ -36,12 +36,18 @@ function h(tag, props, ...children) {
 
 // paint replaces the content of a part only when its key changed, so that fields keep the focus.
 const painted = new Map();
+let painting = false; // some browsers send blur when a field is replaced
 function paint(id, key, make) {
   key = JSON.stringify(key);
   const box = $(id);
   if (!box || painted.get(box) === key) return;
   painted.set(box, key);
+  const old = box.contains(document.activeElement) ? document.activeElement : null, at = old?.tagName === 'TEXTAREA' ? old.selectionStart : null;
+  painting = true;
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
+  painting = false;
+  const same = old?.id && $(old.id); // a person who types stays in the field
+  if (same) { same.focus(); if (at !== null) same.setSelectionRange(at, at); }
 }
 
 let toastTimer;
@@ -69,6 +75,7 @@ function beep(...notes) {
 
 // ---------- state ----------
 let S = null; // the last state of the server
+let confirmed = null; // the settings that the server has
 let received = 0; // performance.now() of this state
 let sets = [], home = '';
 const roomID = (location.pathname.match(/^\/r\/([a-z0-9]+)$/) || [])[1];
@@ -89,10 +96,13 @@ function connect() {
   socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', name: store.get('name') || '' }));
   socket.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.type === 'error') return toast(TEXT[LANG].err[m.error] || TEXT[LANG].err.action);
+    if (m.type === 'error') {
+      if (S) { S.settings = confirmed; painted.delete($('lobby')); lobby(); } // a refused setting goes back
+      return toast(TEXT[LANG].err[m.error] || TEXT[LANG].err.action);
+    }
     fails = 0;
     const old = S;
-    S = m; received = performance.now();
+    S = m; confirmed = m.settings; received = performance.now();
     render(old);
   };
   socket.onclose = (e) => {
@@ -359,12 +369,13 @@ document.addEventListener('contextmenu', (e) => { if (e.target.closest?.('.card.
 
 // ---------- settings ----------
 function change(patch, own) {
-  const next = { ...S.settings, ...patch };
-  store.set('settings', JSON.stringify({ ...next, ownWords: own ?? store.get('own') ?? '' }));
-  send('settings', { settings: { ...next, ownWords: own ?? '' }, keepOwn: own === undefined });
+  S.settings = { ...S.settings, ...patch }; // the next change can come before the answer of the server
+  store.set('settings', JSON.stringify({ ...S.settings, ownWords: own ?? store.get('own') ?? '' }));
+  send('settings', { settings: own === undefined ? patch : { ...patch, ownWords: own } });
 }
 const counts = (s) => (s.autoCards ? [Math.max(1, Math.floor(s.rows * s.cols * 8 / 25)), 1, 1] : [s.base, s.extra, s.black]);
 
+const typed = {}; // numbers that are not sent yet
 const unfolded = {}; // what the user opened or closed stays so when the part is painted again
 function lobby() {
   const s = S.settings, host = isHost();
@@ -377,8 +388,16 @@ function lobby() {
     const off = !host;
     const choice = (name, value, label) => h('button.choice', { disabled: off, 'aria-pressed': String(s[name] === value), onclick: () => change({ [name]: value }) }, label);
     const check = (name, label) => h('label.check', null, h('input', { type: 'checkbox', disabled: off, checked: s[name], onchange: (e) => change({ [name]: e.target.checked }) }), label);
-    const number = (name, label, max, min = 0) => h('label.number', null, h('input', { type: 'number', inputmode: 'numeric', min, max, disabled: off, value: s[name],
-      onchange: (e) => { const v = Math.round(Number(e.target.value)); if (v >= min && v <= max) change({ [name]: v }); else e.target.value = s[name]; } }), label);
+    const number = (name, label, max, min = 0) => {
+      const done = (e) => {
+        if (painting || typed[name] === undefined) return;
+        const text = typed[name], v = Math.round(Number(text));
+        delete typed[name];
+        if (text !== '' && v >= min && v <= max) change({ [name]: v }); else e.target.value = S.settings[name];
+      };
+      return h('label.number', null, h('input', { id: 'set-' + name, type: 'number', inputmode: 'numeric', min, max, disabled: off, value: typed[name] ?? s[name],
+        oninput: (e) => { typed[name] = e.target.value; }, onchange: done, onblur: done }), label);
+    };
     const size = (r, c) => h('button.choice', { disabled: off, 'aria-pressed': String(s.rows === r && s.cols === c), onclick: () => change({ rows: r, cols: c }) }, `${r} × ${c}`);
     const kind = (k) => h('button.choice', { disabled: off, 'aria-pressed': String(s.kind === k), onclick: () => change({ kind: k, sets: sets.filter((x) => x.kind === k).slice(0, 1).map((x) => x.id) }) }, t(k));
     const list = sets.filter((x) => x.kind === s.kind), groups = [...new Set(list.map((x) => x.lang || ''))];
@@ -407,7 +426,7 @@ function lobby() {
 }
 let draft = null; // own words that are not saved yet; the part can be painted again at each moment
 function ownWords() {
-  const area = h('textarea', { rows: 6, maxlength: 20000, 'aria-label': t('ownWords'), oninput: () => { draft = area.value; } });
+  const area = h('textarea', { id: 'own', rows: 6, maxlength: 20000, 'aria-label': t('ownWords'), oninput: () => { draft = area.value; } });
   area.value = draft ?? (S.own ? store.get('own') || '' : '');
   return [h('p.dim', null, t('ownHelp')), area, h('button', { onclick: () => { draft = null; store.set('own', area.value); change({}, area.value); } }, t('save'))];
 }
