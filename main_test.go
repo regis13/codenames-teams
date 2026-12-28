@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,11 +179,62 @@ func TestLimits(t *testing.T) {
 	defer s.Close()
 	b := browser()
 	b.Get(s.URL + "/")
-	h.conns.Store(maxSockets)
+	h.conns = maxSockets
 	if res, err := b.Get(s.URL + "/ws/abcdef"); err != nil || res.StatusCode != 503 {
 		t.Fatal(res, err)
 	}
-	if h.conns.Load() != maxSockets {
-		t.Fatal(h.conns.Load())
+	h.conns = 0
+	for i := range maxAddress + 1 {
+		if h.enter("a") != (i < maxAddress) {
+			t.Fatal(i)
+		}
+	}
+	if !h.enter("b") {
+		t.Fatal("one address stops another one")
+	}
+	h.leave("b")
+	for range maxAddress {
+		h.leave("a")
+	}
+	if h.conns != 0 || len(h.from) != 0 {
+		t.Fatal(h.conns, h.from)
+	}
+}
+
+func TestManyRoomsAtTheSameTime(t *testing.T) {
+	lib := testLibrary(t, 60)
+	h := &Hub{lib: lib, rooms: map[string]*Room{}}
+	set := defaultSettings(lib)
+	for range maxRooms {
+		h.create(set)
+	}
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			if h.create(set) == nil {
+				t.Error("full")
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestSlowRequestEnds(t *testing.T) {
+	srv := newServer("", (&Hub{lib: testLibrary(t, 60), rooms: map[string]*Room{}}).handler())
+	srv.ReadTimeout = 200 * time.Millisecond
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve(l)
+	defer srv.Close()
+	c, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, "POST /api/rooms HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 60000\r\n\r\n{")
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadAll(c); err != nil {
+		t.Fatal("the server waits for the body: ", err)
 	}
 }

@@ -90,8 +90,8 @@ func (x *table) no(want error, who string, a Action) {
 }
 func (x *table) wait(d time.Duration) {
 	x.drain()
-	x.clock = x.clock.Add(d)
 	x.r.mu.Lock()
+	x.clock = x.clock.Add(d)
 	x.r.changed()
 	x.r.mu.Unlock()
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -197,6 +198,9 @@ func (r *Room) guessers(team Color) []string {
 
 // changed brings the game up to date, sends the state to everyone and sets the next alarm.
 func (r *Room) changed() {
+	if r.dead {
+		return // an alarm can wait for the lock while the room ends
+	}
 	now := r.now()
 	present := false
 	for _, p := range r.players {
@@ -625,9 +629,11 @@ func (r *Room) state(p *Player, now time.Time) []byte {
 		}
 		v.Game = w
 	}
-	msg, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false) // the page makes only text from it; "<" must not become 6 characters
+	if err := e.Encode(v); err != nil {
 		panic(err)
 	}
-	return msg
+	return b.Bytes()
 }

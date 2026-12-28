@@ -12,6 +12,7 @@ import (
 	"log"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,7 +20,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -39,6 +39,8 @@ var version = "dev"
 const (
 	maxRooms   = 300
 	maxSockets = 300 // connections of all rooms together
+	maxAddress = 60  // connections from one address: a family or a dormitory
+	sockBuffer = 32 << 10
 	maxMessage = 64 << 10
 	pingEvery  = 15 * time.Second
 	cookieName = "codenames-player"
@@ -47,10 +49,48 @@ const (
 )
 
 type Hub struct {
-	lib   *Library
-	mu    sync.Mutex
-	rooms map[string]*Room
-	conns atomic.Int32
+	lib    *Library
+	mu     sync.Mutex
+	rooms  map[string]*Room
+	making sync.Mutex // one new room at a time
+
+	count sync.Mutex
+	conns int
+	from  map[string]int // connections of each address
+}
+
+// enter counts a connection; leave must follow if the answer is true.
+func (h *Hub) enter(address string) bool {
+	h.count.Lock()
+	defer h.count.Unlock()
+	if h.conns >= maxSockets || h.from[address] >= maxAddress {
+		return false
+	}
+	if h.from == nil {
+		h.from = map[string]int{}
+	}
+	h.conns++
+	h.from[address]++
+	return true
+}
+
+func (h *Hub) leave(address string) {
+	h.count.Lock()
+	defer h.count.Unlock()
+	h.conns--
+	if h.from[address]--; h.from[address] == 0 {
+		delete(h.from, address)
+	}
+}
+
+// address is the client as the nearest proxy saw it. Without a proxy a client can invent it; then only maxSockets helps.
+func address(r *http.Request) string {
+	if list := r.Header.Values("X-Forwarded-For"); len(list) > 0 {
+		all := strings.Split(list[len(list)-1], ",")
+		return strings.TrimSpace(all[len(all)-1])
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return host
 }
 
 func (h *Hub) room(id string) *Room {
@@ -98,6 +138,8 @@ func (h *Hub) evict() {
 }
 
 func (h *Hub) create(s Settings) *Room {
+	h.making.Lock()
+	defer h.making.Unlock()
 	h.mu.Lock()
 	full := len(h.rooms) >= maxRooms
 	h.mu.Unlock()
@@ -219,16 +261,20 @@ func (h *Hub) socket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "open the page first", http.StatusForbidden)
 		return
 	}
-	defer h.conns.Add(-1)
-	if h.conns.Add(1) > maxSockets {
+	from := address(r)
+	if !h.enter(from) {
 		http.Error(w, "full", http.StatusServiceUnavailable) // the page tries again
 		return
 	}
+	defer h.leave(from)
 	ws, err := websocket.Accept(w, r, nil) // refuses other origins
 	if err != nil {
 		return
 	}
 	defer ws.CloseNow()
+	if tcp, ok := r.Context().Value(tcpKey{}).(*net.TCPConn); ok {
+		tcp.SetLinger(0) // the kernel does not keep unsent data after the end of the connection
+	}
 	ws.SetReadLimit(maxMessage)
 	room := h.room(r.PathValue("room"))
 	if room == nil {
@@ -319,6 +365,21 @@ func (h *Hub) socket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type tcpKey struct{}
+
+// newServer has limits for slow clients. The timeouts end at the upgrade to a WebSocket, which has its own.
+func newServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: handler, MaxHeaderBytes: 32 << 10,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if tcp, ok := c.(*net.TCPConn); ok { // the memory of the kernel also counts in the limit of the container
+				tcp.SetWriteBuffer(sockBuffer)
+				tcp.SetReadBuffer(sockBuffer)
+			}
+			return context.WithValue(ctx, tcpKey{}, c)
+		}}
+}
+
 func main() {
 	addr := flag.String("listen", ":8080", "address")
 	dirs := flag.String("data", os.Getenv("DATA_DIRS"), "more data directories, separated by commas")
@@ -345,7 +406,7 @@ func main() {
 			h.sweep()
 		}
 	}()
-	srv := &http.Server{Addr: *addr, Handler: h.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
+	srv := newServer(*addr, h.handler())
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go func() {
