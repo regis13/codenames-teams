@@ -62,6 +62,7 @@ type Room struct {
 	settings Settings
 	game     *Game
 	pool     int              // number of cards in the selected sets
+	adult    int              // number of different words with the mark 18+ in them
 	own      int              // number of own words
 	bound    map[string]Color // the team of each browser (token) in the present game
 	used     map[string]bool  // cards of earlier games
@@ -94,7 +95,7 @@ func newRoom(id string, lib *Library, settings Settings, now func() time.Time) *
 }
 
 func (r *Room) configure(s Settings) {
-	r.settings, r.pool, r.own = s, len(r.lib.pool(s)), len(splitWords(s.OwnWords))
+	r.settings, r.pool, r.adult, r.own = s, len(r.lib.pool(s)), len(r.lib.adult(s)), len(splitWords(s.OwnWords))
 }
 
 // use takes a new library. The sets that it does not have disappear from the settings; a running game does not change.
@@ -586,8 +587,9 @@ type stateView struct {
 	Host     string        `json:"host"`
 	Players  []playerView  `json:"players"`
 	Settings Settings      `json:"settings"`
-	Own      int           `json:"own"`  // number of own words
-	Pool     int           `json:"pool"` // number of cards in the selected sets
+	Own      int           `json:"own"`   // number of own words
+	Pool     int           `json:"pool"`  // number of cards in the selected sets
+	Adult    int           `json:"adult"` // number of different words with the mark 18+ in them
 	Lib      int64         `json:"lib"`
 	Wins     map[Color]int `json:"wins"`
 	Game     *gameView     `json:"game"`
@@ -595,7 +597,7 @@ type stateView struct {
 
 func (r *Room) state(p *Player, now time.Time) []byte {
 	v := stateView{Type: "state", Room: r.id, You: p.ID, Host: r.host, Settings: r.settings, Wins: r.wins,
-		Own: r.own, Pool: r.pool, Lib: r.lib.id, Players: []playerView{}}
+		Own: r.own, Pool: r.pool, Adult: r.adult, Lib: r.lib.id, Players: []playerView{}}
 	v.Settings.OwnWords = ""
 	for _, o := range r.players {
 		v.Players = append(v.Players, playerView{o.ID, o.Name, o.Team, o.Team != "" && r.captain[o.Team] == o.ID, o.online(now),

@@ -1,3 +1,5 @@
 .bin/
 .go.sh
 node_modules/
+web/dist/*
+!web/dist/.gitkeep

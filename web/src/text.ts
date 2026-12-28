@@ -1,4 +1,5 @@
-'use strict';
+import { useLang, type Lang } from './ui';
+
 // Texts of the page. The key is the name in t('key').
 const TEXT = {
   uk: {
@@ -40,3 +41,16 @@ const TEXT = {
       'few-cards': 'В выбранных наборах мало карточек для такого поля.', full: 'Нет свободных мест.', hint: 'Такая подсказка не подходит: проверьте количество слов.', 'hint-on-card': 'Это слово есть на поле.', number: 'Неправильное число.', turn: 'Сейчас не ваш ход.', phase: 'Сейчас этого сделать нельзя.', card: 'Эта карточка уже открыта.', cards: 'Слишком много цветных карточек для такого поля.', sets: 'Такого набора нет.', settings: 'Неправильное значение.', action: 'Не удалось выполнить действие.'},
   },
 };
+
+type Texts = (typeof TEXT)['uk'];
+export type Key = { [K in keyof Texts]: Texts[K] extends string ? K : never }[keyof Texts];
+export type T = (key: Key, ...args: (string | number | undefined)[]) => string;
+
+const make = (lang: Lang) => {
+  const texts: Texts = TEXT[lang];
+  const t: T = (key, ...args) => texts[key].replace(/\{(\d)\}/g, (_, i) => String(args[i]));
+  return { t, lang, errors: texts.err as Record<string, string>, langs: texts.langs as Record<string, string> };
+};
+const all = { uk: make('uk'), ru: make('ru') };
+/** const { t } = useText(); t('left', 3) */
+export const useText = () => all[useLang().lang];

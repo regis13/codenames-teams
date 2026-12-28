@@ -12,7 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - name: Build (the Dockerfile also runs go vet and the Go tests)
+      - name: The common look is an unchanged copy
+        run: python3 web/src/ui/sync.py --check web/src/ui
+      - name: Build (the Dockerfile also checks the types of the page and runs go vet and the Go tests)
         run: docker build --provenance=false --build-arg "VERSION=${GITHUB_SHA::7}" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t game .
       - name: Read the words from a database
         run: |

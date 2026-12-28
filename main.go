@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -30,7 +31,9 @@ import (
 	"github.com/coder/websocket"
 )
 
-//go:embed web
+// The page: "npm run build" in web/ makes it. Without it the program and its tests can be built, but there is no page.
+//
+//go:embed all:web/dist
 var webFiles embed.FS
 
 //go:embed data
@@ -48,11 +51,12 @@ const (
 	maxMessage = 64 << 10
 	pingEvery  = 15 * time.Second
 	cookieName = "codenames-player"
-	csp        = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; " +
+	csp        = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
 		"manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
 type Hub struct {
+	web    fs.FS // the built page
 	lib    atomic.Pointer[Library]
 	mu     sync.Mutex
 	rooms  map[string]*Room
@@ -65,7 +69,8 @@ type Hub struct {
 }
 
 func newHub(lib *Library) *Hub {
-	h := &Hub{rooms: map[string]*Room{}}
+	web, _ := fs.Sub(webFiles, "web/dist")
+	h := &Hub{rooms: map[string]*Room{}, web: web}
 	h.lib.Store(lib)
 	return h
 }
@@ -241,18 +246,30 @@ func token(w http.ResponseWriter, r *http.Request) string {
 
 func (h *Hub) handler() http.Handler {
 	mux := http.NewServeMux()
-	web, _ := fs.Sub(webFiles, "web")
+	index, err := fs.ReadFile(h.web, "index.html")
+	if err != nil {
+		index = []byte("The page is not built: npm run build in web/")
+	}
 	page := func(w http.ResponseWriter, r *http.Request) {
 		token(w, r)
+		// The components make their style tags in the browser. Each page load has its own nonce for them.
+		nonce := crand.Text()
+		w.Header().Set("Content-Security-Policy", strings.Replace(csp, "style-src 'self'", "style-src 'self' 'nonce-"+nonce+"'", 1))
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFileFS(w, r, web, "index.html")
+		w.Write(bytes.ReplaceAll(index, []byte("__NONCE__"), []byte(nonce)))
 	}
 	mux.HandleFunc("GET /{$}", page)
 	mux.HandleFunc("GET /r/{room}", page)
 	mux.HandleFunc("GET /rules", page)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok " + version + "\n")) })
-	mux.Handle("GET /web/", http.StripPrefix("/web/", noCache(http.FileServerFS(web))))
-	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "icon.svg") })
+	mux.HandleFunc("GET /web/assets/{file}", h.asset)
+	icon := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, h.web, "icon.svg")
+	}
+	mux.HandleFunc("GET /web/icon.svg", icon)
+	mux.HandleFunc("GET /favicon.ico", icon)
 	mux.HandleFunc("GET /pics/{set}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		dir, file := h.lib.Load().pics[r.PathValue("set")], r.PathValue("file")
 		if ext := path.Ext(file); dir == nil || ext != ".webp" && ext != ".png" && ext != ".jpg" {
@@ -305,11 +322,24 @@ func (h *Hub) handler() http.Handler {
 	})
 }
 
-func noCache(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		next.ServeHTTP(w, r)
-	})
+// asset gives a script or a style of the page. Its name has a checksum of the content, so the browser never asks again.
+// The build also makes a compressed copy of each file.
+func (h *Hub) asset(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	kind := map[string]string{".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}[path.Ext(file)]
+	name := "assets/" + file
+	if _, err := fs.Stat(h.web, name); kind == "" || err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Vary", "Accept-Encoding")
+	if _, err := fs.Stat(h.web, name+".gz"); err == nil && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		name += ".gz"
+	}
+	http.ServeFileFS(w, r, h.web, name)
 }
 
 // Close codes that the page understands.

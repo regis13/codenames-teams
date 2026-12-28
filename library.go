@@ -25,12 +25,12 @@ type Set struct {
 	Lang  string   `json:"lang,omitempty"`
 	Adult bool     `json:"adult,omitempty"`
 	Size  int      `json:"size"`
-	Some  []string `json:"some"` // examples
+	Some  []string `json:"some"` // examples, without words with the mark 18+
 	// words for each level (only a set with levels); is there a word with a theme
 	Levels map[string]int `json:"levels,omitempty"`
 	Themes bool           `json:"themes,omitempty"`
 	// words with the mark 18+; Adult is the mark of the whole set and does not change the cards
-	AdultWords int `json:"adultWords,omitempty"`
+	AdultWords int `json:"-"`
 	items      []item
 	order      string
 }
@@ -58,8 +58,9 @@ const minCards = 9 // of a set
 // newSet counts the levels and takes the examples. The items are not empty.
 func newSet(s Set, items []item) *Set {
 	s.Size, s.items = len(items), items
-	for i := range 6 {
-		it := items[i*(len(items)-1)/5]
+	mild := slices.DeleteFunc(slices.Clone(items), func(it item) bool { return it.adult })
+	for i := range min(6, len(mild)) {
+		it := mild[i*(len(mild)-1)/max(1, min(6, len(mild))-1)]
 		s.Some = append(s.Some, it.text+it.image)
 	}
 	for _, it := range items {
@@ -274,6 +275,21 @@ func (l *Library) first(kind string) *Set {
 	return nil
 }
 
+// adult gives the words of the selected sets that have the mark 18+ in one of them.
+func (l *Library) adult(s Settings) map[string]bool {
+	adult := map[string]bool{}
+	for _, id := range s.Sets {
+		if set := l.byID[id]; set != nil && set.AdultWords > 0 {
+			for _, it := range set.items {
+				if it.adult {
+					adult[it.key] = true
+				}
+			}
+		}
+	}
+	return adult
+}
+
 // pool gives all different cards of the selected sets and levels, and the own words. If a selected set gives a word
 // a level, this level is also valid for the same word in a selected set without levels. With NoAdult a word with the mark
 // 18+ in one selected set does not come from the other sets either; the own words always stay.
@@ -282,15 +298,7 @@ func (l *Library) pool(s Settings) []item {
 	seen, off := map[string]bool{}, map[string]bool{} // off: the level of the word is not selected
 	adult := map[string]bool{}
 	if s.NoAdult {
-		for _, id := range s.Sets {
-			if set := l.byID[id]; set != nil && set.AdultWords > 0 {
-				for _, it := range set.items {
-					if it.adult {
-						adult[it.key] = true
-					}
-				}
-			}
-		}
+		adult = l.adult(s)
 	}
 	add := func(items []item, leveled bool) {
 		for _, it := range items {

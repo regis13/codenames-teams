@@ -786,12 +786,29 @@ func TestWithoutAdultWords(t *testing.T) {
 		sets    []string
 		own     string
 		all, no int
-	}{{[]string{"marked"}, "", 30, 20}, {[]string{"plain"}, "", 61, 60}, {[]string{"marked", "plain"}, "", 61, 50}, {[]string{"marked"}, "м0\nсвоё", 31, 22}} {
+		marked  int
+	}{{[]string{"marked"}, "", 30, 20, 10}, {[]string{"plain"}, "", 61, 60, 1}, {[]string{"marked", "plain"}, "", 61, 50, 11}, {[]string{"marked"}, "м0\nсвоё", 31, 22, 10}} {
 		s.Sets, s.OwnWords, s.NoAdult = c.sets, c.own, false
 		all := len(lib.pool(s))
 		s.NoAdult = true
 		if no := len(lib.pool(s)); all != c.all || no != c.no {
 			t.Errorf("%v: %d and %d cards", c.sets, all, no)
+		}
+		if n := len(lib.adult(s)); n != c.marked {
+			t.Errorf("%v: %d marked words", c.sets, n)
+		}
+	}
+	twice := s
+	twice.Sets = []string{"marked", "again"}
+	again := newSet(Set{ID: "again", Kind: "words", Name: "Again"}, lib.byID["marked"].items)
+	if n := len(lib.withWords([]*Set{lib.byID["marked"], again}).adult(twice)); n != 10 {
+		t.Error("a word of two sets counts twice: ", n)
+	}
+	for _, set := range lib.sets {
+		for _, word := range set.Some {
+			if i := slices.IndexFunc(set.items, func(it item) bool { return it.text == word }); len(set.Some) != 6 || set.items[i].adult {
+				t.Error("a marked word is an example: ", set.ID, word)
+			}
 		}
 	}
 	s.OwnWords, s.Levels = "", []string{"easy"}

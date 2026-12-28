@@ -10,6 +10,10 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   const open = async (name, lang, options) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: lang, ...options });
     await context.addInitScript((n) => { if (!localStorage.getItem('cn-name') && n) localStorage.setItem('cn-name', n); }, name);
+    await context.addInitScript(() => { // remember the connections, to break them
+      window.sockets = [];
+      window.WebSocket = class extends WebSocket { constructor(...a) { super(...a); window.sockets.push(this); } };
+    });
     await context.addInitScript(() => { // remember each note that sounds
       window.notes = [];
       const start = OscillatorNode.prototype.start;
@@ -43,16 +47,17 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   const link = host.url();
 
   // the rules open in a new tab, in the language of the player; the room stays open
-  const [rules] = await Promise.all([host.context().waitForEvent('page'), host.click('#top a[href^="/rules"]')]);
+  const [rules] = await Promise.all([host.context().waitForEvent('page'), host.click('header a[href^="/rules"]')]);
   await rules.waitForSelector('h1:has-text("Правила гри")');
   assert.equal(await rules.locator('.rules section').count(), 8);
   await shot(rules, '14-rules');
-  await rules.click('text=RU');
+  await rules.click('header button:text-is("RU")');
   await rules.waitForSelector('h1:has-text("Правила игры")');
+  assert.equal(await rules.evaluate(() => document.documentElement.lang), 'ru');
   await rules.setViewportSize({ width: 360, height: 740 });
   assert.equal(await rules.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, 'the rules are wider than a phone');
   await shot(rules, '15-rules-phone');
-  await rules.click('text=UK');
+  await rules.click('header button:text-is("UK")');
   // back: the tab with the room is open, so the rules only close; without it the room opens in place of the rules
   await Promise.all([rules.waitForEvent('close'), rules.click('text=До гри')]);
   assert.match(host.url(), /\/r\/[a-z0-9]+$/);
@@ -62,6 +67,13 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await alone.waitForURL(host.url());
   await alone.waitForSelector('.player.self');
   await alone.close();
+  // the language of an older version is taken over one time
+  const before = await open('Х', 'uk-UA');
+  await before.addInitScript(() => { if (!sessionStorage.old) { sessionStorage.old = 1; localStorage.setItem('cn-lang', 'ru'); } });
+  await before.goto(BASE);
+  await before.waitForSelector('text=Создать игру');
+  assert.deepEqual(await before.evaluate(() => [localStorage.getItem('cn-lang'), document.cookie]), [null, 'games-lang=ru']);
+  await before.close();
 
   // the others come with the link
   const [red1, red2, blueCap, blue1] = await Promise.all([open('Ігор', 'uk-UA'), open('', 'ru-RU', phone), open('Алесь', 'be-BY'), open('Марк', 'ru-RU')]);
@@ -95,6 +107,9 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
 
   // levels and themes: only for a set that has them (e2e/data)
   const box = (text) => host.locator(`.settings label:has-text("${text}") input`);
+  // red1 (Ukrainian too) sees what the server has
+  const pool = (n) => red1.waitForSelector(`.settings p:text-is("Карток у вибраних наборах: ${n}")`);
+  const seen = (p, text, on = true) => p.waitForFunction(([x, y]) => [...document.querySelectorAll('.settings label')].find((l) => l.textContent.includes(x))?.querySelector('input').checked === y, [text, on]);
   assert.equal(await host.locator('.levels').count(), 0, 'the usual set has no levels');
   await box('Рівні (тест)').check();
   await box('Обычные слова').uncheck();
@@ -103,22 +118,57 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   assert.equal(await host.locator('.mixes .choice[aria-pressed=true]').innerText(), 'як у наборах');
   await host.click('.mixes >> text=складніше');
   await box('легкі').uncheck();
-  await red1.waitForFunction(() => S.settings.mix === 'harder' && S.settings.levels.join() === 'normal,hard' && S.pool === 80);
+  await red1.waitForSelector('.mixes .choice[aria-pressed=true]:has-text("складніше")');
+  for (const [name, on] of [['легкі', false], ['середні', true], ['складні', true]]) await seen(red1, name, on);
+  await pool(80);
   await host.waitForSelector('text=середні 30 %, складні 70 %');
   await shot(host, '02-levels');
   await box('середні').uncheck();
   await host.waitForSelector('.mixes', { state: 'detached' });
   assert.equal(await box('складні').isDisabled(), true, 'one level stays');
   await host.evaluate(() => document.querySelectorAll('.levels input:not(:checked)').forEach((x) => x.click())); // two clicks at once
-  await red1.waitForFunction(() => S.settings.levels.length === 3 && S.pool === 120);
+  for (const name of ['легкі', 'середні', 'складні']) await seen(red1, name);
+  await pool(120);
   assert.equal(await box('Без слів 18+ (у вибраних наборах: 5)').isChecked(), false);
   await box('Без слів 18+').check();
-  await red1.waitForFunction(() => S.settings.noAdult && S.pool === 115);
+  await seen(red1, 'Без слів 18+');
+  await pool(115);
   await box('Без слів 18+').uncheck();
-  await red1.waitForFunction(() => !S.settings.noAdult && S.pool === 120);
+  await seen(red1, 'Без слів 18+', false);
+  await pool(120);
+  const examples = await host.locator('.settings label.set:has-text("Рівні (тест)")').getAttribute('title');
+  assert.ok(examples.length > 20 && !/лёгкое [1-5]\b/.test(examples), 'a word with the mark 18+ is an example: ' + examples);
   await box('Обычные слова').check();
   await box('Рівні (тест)').uncheck();
-  await red1.waitForFunction(() => S.settings.sets.join() === 'ru-basic');
+  await seen(red1, 'Рівні (тест)', false);
+  await seen(red1, 'Обычные слова');
+  assert.equal(await red1.locator('.settings .set input:checked').count(), 1);
+
+  // own words: only their number goes to the others, and the text stays in the browser of the host
+  await host.click('.own button');
+  await host.waitForSelector('.own .MuiCollapse-entered'); // no person types in the first milliseconds of the animation
+  await type(host, '#own', 'баобаб\nкенгуру');
+  await blue1.click('text=Стать зрителем'); // a new state does not disturb the text
+  await host.waitForSelector('.start .go[disabled]');
+  assert.equal(await host.inputValue('#own'), 'баобаб\nкенгуру');
+  await blue1.click('#blue >> text=Стать игроком');
+  await host.click('.own >> text=Зберегти');
+  await red1.waitForSelector('.own button:has-text("(2)")');
+  await host.reload();
+  await host.click('.own button');
+  assert.equal(await host.inputValue('#own'), 'баобаб\nкенгуру');
+  await host.fill('#own', '');
+  await host.click('.own >> text=Зберегти');
+  await red1.waitForSelector('.own button >> text="Свої слова"');
+
+  // a lost connection comes back by itself, with the same player
+  const room = await red1.locator('#red').innerText();
+  await red1.evaluate(() => window.sockets.at(-1).close());
+  await red1.waitForSelector('.lost');
+  await red1.waitForSelector('.lost', { state: 'detached' });
+  assert.equal(await red1.evaluate(() => window.sockets.length), 2);
+  assert.equal(await red1.locator('#red').innerText(), room);
+  await host.waitForSelector('.start .go:not([disabled])');
 
   // the game; the first team is random
   await host.click('.start .go');
@@ -127,7 +177,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   assert.equal(await red1.locator('#board .card.red, #board .card.blue, #board .card.black').count(), 0, 'players do not see the key');
   assert.equal(await host.locator('#board .card.black').count(), 1);
   if (await host.locator('#red.active').count() === 0) {
-    await type(blueCap, '#bar .hint', 'перша підказка');
+    await type(blueCap, '#bar .hint input', 'перша підказка');
     await blueCap.click('#bar .go');
     await blue1.waitForSelector('#board.can-pick');
     await blue1.click('#bar .pass');
@@ -136,9 +186,9 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await shot(host, '04-captain');
   const index = (sel) => host.$$eval(sel, (a) => a.map((e) => Number(e.dataset.i)));
   const red = await index('#board .card.red:not(.open)');
-  await type(host, '#bar .hint', 'зимовий вечір');
+  await type(host, '#bar .hint input', 'зимовий вечір');
   await blue1.click('#blue .name'); // a click of another player must not disturb the field of the captain
-  assert.equal(await host.inputValue('#bar .hint'), 'зимовий вечір');
+  assert.equal(await host.inputValue('#bar .hint input'), 'зимовий вечір');
   await host.selectOption('#bar select', '1');
   await host.click('#bar .go');
   await red1.waitForSelector('#board.can-pick');
@@ -167,7 +217,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await shot(blueCap, '07-blue-captain');
 
   // the black card ends the game
-  await type(blueCap, '#bar .hint', 'ночь');
+  await type(blueCap, '#bar .hint input', 'ночь');
   await blueCap.click('#bar .go');
   await blue1.waitForSelector('#board.can-pick');
   await card(blue1, (await index('#board .card.black'))[0]).click();
@@ -179,16 +229,25 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   assert.equal(await red2.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, 'the page is wider than the phone');
   await red1.click('[title="Історія ходів"]');
   await shot(red1, '09-history');
-  await red1.click('dialog >> text=Закрити');
+  assert.equal(await red1.locator('.log li').count() >= 5, true);
+  await red1.click('[role=dialog] >> text=Закрити');
+  await red1.waitForSelector('[role=dialog]', { state: 'detached' });
+
+  // a new name
+  await red1.click('[title="Змінити ім’я"]');
+  assert.equal(await red1.inputValue('[role=dialog] input'), 'Ігор');
+  await red1.fill('[role=dialog] input', 'Ігорко');
+  await red1.keyboard.press('Enter');
+  await red2.waitForSelector('#red .name:text-is("Ігорко")');
 
   // pictures
-  await host.click('.settings summary');
+  await host.click('.settings button:has-text("Налаштування гри")');
   await host.click('.settings >> text=Картинки');
   await host.waitForSelector('.choice[aria-pressed=true]:has-text("Картинки")');
   const first = host.locator('.settings label.number:has-text("перш") input');
   await first.fill('18'); // also a slow computer needs time for the pictures
   await first.press('Tab');
-  const captain = host.locator('.settings fieldset').last().locator('.number input').nth(1);
+  const captain = host.locator('#set-captainTime');
   await captain.fill('11');
   await blue1.click('text=Стать зрителем'); // the settings are painted again
   await host.waitForSelector('.start .go[disabled]');
@@ -196,30 +255,59 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await captain.press('Tab');
   await blue1.click('#blue >> text=Стать игроком');
   await host.waitForSelector('.start .go:not([disabled])');
-  // the settings come back from the server while the host is in the next field or in the middle of a number
+  // the settings are painted again while the host is in the next field or in the middle of a number
+  const again = async () => { // a change of another player: a new state for everybody
+    await blue1.click('text=Стать зрителем');
+    await host.waitForSelector('.start .go[disabled]');
+    await blue1.click('#blue >> text=Стать игроком');
+    await host.waitForSelector('.start .go:not([disabled])');
+  };
   await captain.focus();
   await captain.press('Control+a');
-  await host.evaluate(() => { painted.delete($('setup')); lobby(); });
+  await again();
   await host.keyboard.type('1');
-  await host.evaluate(() => { painted.delete($('setup')); lobby(); });
+  await again();
   await host.keyboard.type('2');
   assert.equal(await captain.inputValue(), '12', 'the place of the cursor is lost');
-  await captain.fill('11');
-  await captain.press('Tab');
+  await captain.press('Enter'); // also without leaving the field
+  await red1.click('.settings button:has-text("Налаштування гри")');
+  const value = (name, v) => red1.waitForFunction(([n, x]) => document.getElementById('set-' + n)?.value === x, [name, v]);
+  await value('captainTime', '12');
+  await captain.press('ArrowDown');
+  await value('captainTime', '11');
   // two changes at once: both stay
-  await host.evaluate(() => { change({ rows: 4 }); change({ cols: 6 }); });
-  await red1.waitForFunction(() => S.settings.rows === 4 && S.settings.cols === 6);
-  await host.evaluate(() => { change({ rows: 5 }); change({ cols: 5 }); });
-  await red1.waitForFunction(() => { const s = S.settings; return s.rows === 5 && s.cols === 5 && s.firstTime === 18 && s.captainTime === 11; });
-  await host.evaluate(() => change({ autoCards: false, base: 31 })); // too many cards: the page shows the old value again
-  await host.waitForSelector('#toast.show');
-  assert.equal(await host.evaluate(() => S.settings.base), 8);
+  const both = () => host.evaluate(() => { for (const x of ['Ліміт спроб', 'Кількість кольорових']) [...document.querySelectorAll('.settings label')].find((l) => l.textContent.includes(x)).querySelector('input').click(); });
+  await both();
+  await seen(red1, 'Ліміт спроб', false);
+  await seen(red1, 'Кількість кольорових', false);
+  const set = async (name, v) => { await host.fill('#set-' + name, v); await host.press('#set-' + name, 'Tab'); };
+  await set('rows', '4');
+  await set('cols', '6');
+  await value('rows', '4');
+  await value('cols', '6');
+  await host.click('.settings >> text=5 × 5');
+  for (const [name, v] of [['rows', '5'], ['cols', '5'], ['firstTime', '18'], ['captainTime', '11']]) await value(name, v);
+  await set('base', '31'); // too many cards: the page shows the old value again
+  await host.waitForSelector('.MuiSnackbar-root:has-text("Забагато кольорових карток")');
+  assert.equal(await host.inputValue('#set-base'), '8');
+  await set('rows', '99'); // out of the limits: it does not go to the server
+  assert.equal(await host.inputValue('#set-rows'), '5');
+  await both();
+  await seen(red1, 'Ліміт спроб');
+  await seen(red1, 'Кількість кольорових');
   for (const p of [host, red1]) await p.evaluate(() => { window.notes.length = 0; });
   await host.click('.start .go');
   await red2.waitForSelector('.card.pic img');
   await red2.waitForFunction(() => [...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 12000 });
   await shot(host, '10-pictures-captain');
   await shot(red2, '11-pictures-phone');
+  // a long press shows the picture and selects nothing
+  const place = await red2.locator('.card.pic').first().boundingBox();
+  await red2.mouse.move(place.x + place.width / 2, place.y + place.height / 2);
+  await red2.mouse.down();
+  await red2.waitForSelector('.zoom img');
+  await red2.mouse.up();
+  await red2.waitForSelector('.zoom', { state: 'detached' });
   // the time of the captain ends: ten seconds, five ticks, a horn, the turn of the other team
   // the last seconds and the message do not change the size of the page (no scrollbars that come and go), in both panels
   const jumps = (p) => p.evaluate(async () => {
@@ -249,14 +337,22 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   // no countdown sounds for a player whose connection is lost and for a player who was removed
   await red1.context().setOffline(true);
   await host.locator('#blue .players .tools button[title="Видалити з кімнати"]').first().click({ force: true });
+  await host.click('[role=dialog] button:has-text("Видалити з кімнати")');
   await blue1.waitForSelector('text=Ведущий удалил вас');
   for (const p of [host, red1, blue1]) await p.evaluate(() => { window.notes.length = 0; });
   await host.waitForFunction(() => window.notes.includes('triangle 1319'), null, { timeout: 14000 }).catch(async (e) => { for (const p of [host, red1, blue1]) console.log(await p.evaluate(() => [window.notes.join(), document.querySelector('#bar')?.innerText, [...document.querySelectorAll('.clock')].map((c) => c.textContent).join()].join(' / '))); throw e; });
   assert.deepEqual(await red1.evaluate(() => window.notes), [], 'sounds without a connection');
   assert.deepEqual(await blue1.evaluate(() => window.notes), [], 'sounds after the removal');
   await red1.context().setOffline(false);
-  await host.click('text=⏸');
+  await host.click('#hostbar >> text=Пауза');
   await red1.waitForSelector('#board.is-paused');
+  await host.click('#hostbar >> text=Закінчити гру');
+  await host.click('[role=dialog] button:has-text("Скасувати")');
+  await host.waitForSelector('[role=dialog]', { state: 'detached' });
+  assert.equal(await host.locator('#board.is-paused').count(), 1);
+  await host.click('#hostbar >> text=Закінчити гру');
+  await host.click('[role=dialog] button:has-text("Закінчити гру")');
+  await red1.waitForSelector('#board', { state: 'detached' });
 
   const gone = await open('Х', 'uk-UA');
   await gone.goto(BASE + '/r/zzzzzz');

@@ -1,7 +1,7 @@
 # codenames-teams
 
 A browser version of the party game Codenames for friends: two teams, captains, hints and cards with words or pictures.
-One small Go program, no accounts; a database for the words is optional. The page is in Ukrainian and Russian.
+One Go program, no accounts; a database for the words is optional. The page is in Ukrainian and Russian.
 
 - **Teams:** each player selects a nickname and a team and can change the team until the game starts. One captain per team.
 - **Cards open by agreement:** all present players of the team select the same card; after 1.5 seconds it opens.
@@ -50,6 +50,12 @@ two words of one group in `similar_words` do not come on the same field.
 
 ## Development
 
+The page is in `web/`: React, TypeScript and Material UI, built with Vite. `web/src/ui` is a copy of the common look of several programs:
+do not change it here (`python3 web/src/ui/sync.py --check web/src/ui` in the CI finds a change). `web/src/game.css` has only the field, the teams and the turn.
+The Go program contains the result, `web/dist`: build the page first. The Go tests do not need it.
+
+    cd web && npm ci --ignore-scripts && npm run build
+    go run .                                    # http://127.0.0.1:8080
     go test ./...                               # rules, rooms, server; with TEST_WORDS_DB=postgres://… (an empty database) also the word database
     cd e2e && npm ci && npx playwright install chromium && BASE=http://127.0.0.1:8080 npm test   # a game in five browsers
 
