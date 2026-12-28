@@ -43,7 +43,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   const link = host.url();
 
   // the rules open in a new tab, in the language of the player; the room stays open
-  const [rules] = await Promise.all([host.context().waitForEvent('page'), host.click('#top a[href="/rules"]')]);
+  const [rules] = await Promise.all([host.context().waitForEvent('page'), host.click('#top a[href^="/rules"]')]);
   await rules.waitForSelector('h1:has-text("Правила гри")');
   assert.equal(await rules.locator('.rules section').count(), 8);
   await shot(rules, '14-rules');
@@ -53,7 +53,15 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   assert.equal(await rules.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, 'the rules are wider than a phone');
   await shot(rules, '15-rules-phone');
   await rules.click('text=UK');
-  await rules.close();
+  // back: the tab with the room is open, so the rules only close; without it the room opens in place of the rules
+  await Promise.all([rules.waitForEvent('close'), rules.click('text=До гри')]);
+  assert.match(host.url(), /\/r\/[a-z0-9]+$/);
+  const alone = await host.context().newPage();
+  await alone.goto(host.url().replace('/r/', '/rules?room='));
+  await alone.click('text=До гри');
+  await alone.waitForURL(host.url());
+  await alone.waitForSelector('.player.self');
+  await alone.close();
 
   // the others come with the link
   const [red1, red2, blueCap, blue1] = await Promise.all([open('Ігор', 'uk-UA'), open('', 'ru-RU', phone), open('Алесь', 'be-BY'), open('Марк', 'ru-RU')]);

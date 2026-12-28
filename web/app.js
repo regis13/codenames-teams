@@ -176,12 +176,20 @@ function startPage() {
 function rulesPage() {
   const r = RULES[LANG], sign = { own: 'red', other: 'blue', neutral: 'neutral', black: 'black' };
   document.title = 'Codenames: ' + r.title;
-  $('top').replaceChildren(h('a.flat', { href: '/' }, '← ' + r.back), h('span.grow'), langs());
+  // back to the room: its tab is usually still open, then only this one closes; if not, the room opens here
+  const room = (location.search.match(/^\?room=([a-z0-9]+)$/) || [])[1], back = room ? '/r/' + room : '/';
+  const close = (e) => {
+    try { if (!opener || opener.closed || opener.location.pathname !== back) return; } catch { return; } // the tab shows another site now
+    e.preventDefault();
+    opener.focus();
+    window.close();
+  };
+  $('top').replaceChildren(h('a.flat', { href: back, onclick: close }, '← ' + r.back), h('span.grow'), langs());
   const part = (x) => (x === 'cards' ? h('ul.results', null, r.cards.map(([k, name, text]) => h('li', null, h('span.chip', { class: sign[k] }, SIGN[sign[k]]), h('div', null, h('b', null, name), h('div', null, text)))))
     : Array.isArray(x) ? h('ul', null, x.map((y) => h('li', null, y))) : h('p', null, x));
   $('main').replaceChildren(h('article.box.rules', null, h('h1', null, r.title), r.sections.map(([name, ...parts]) => h('section', null, h('h2', null, name), parts.map(part)))));
 }
-const rulesLink = (...label) => h('a.flat', { href: '/rules', target: '_blank', rel: 'noopener', title: t('rules') }, ...label);
+const rulesLink = (...label) => h('a.flat', { href: '/rules' + (roomID ? '?room=' + roomID : ''), target: '_blank', rel: 'opener', title: t('rules') }, ...label);
 function askName() {
   $('top').replaceChildren(h('span.grow'), rulesLink(t('rules')), langs());
   const go = () => takeName() && enterRoom();
