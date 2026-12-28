@@ -42,6 +42,7 @@ const (
 	maxSockets = 300 // connections of all rooms together
 	maxAddress = 60  // connections from one address: a family or a dormitory
 	sockBuffer = 32 << 10
+	maxEmpty   = 20 // empty rooms that one address made; more of them push out its own rooms, not the rooms of others
 	maxCreate  = 50 // requests for a new room at the same time; each can hold maxMessage
 	maxMessage = 64 << 10
 	pingEvery  = 15 * time.Second
@@ -133,11 +134,11 @@ func (h *Hub) forget(r *Room) {
 
 // evict removes one empty room. The order: rooms that nobody entered in enterTime, rooms that everybody left,
 // new rooms, whose host is perhaps on the way. In each group the room goes that is empty for the longest time.
-func (h *Hub) evict() {
+func (h *Hub) evict(rooms []*Room) {
 	var oldest *Room
 	var since time.Time
 	var group int
-	for _, r := range h.list() {
+	for _, r := range rooms {
 		r.mu.Lock()
 		empty, n := r.empty, 0
 		if r.entered {
@@ -161,14 +162,19 @@ func (h *Hub) evict() {
 	}
 }
 
-func (h *Hub) create(s Settings) *Room {
+func (h *Hub) create(s Settings, from string) *Room {
 	h.making.Lock()
 	defer h.making.Unlock()
-	h.mu.Lock()
-	full := len(h.rooms) >= maxRooms
-	h.mu.Unlock()
-	if full {
-		h.evict()
+	all := h.list()
+	own := slices.DeleteFunc(slices.Clone(all), func(r *Room) bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.from != from || r.empty.IsZero()
+	})
+	if len(own) >= maxEmpty {
+		h.evict(own)
+	} else if len(all) >= maxRooms {
+		h.evict(all)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -182,6 +188,7 @@ func (h *Hub) create(s Settings) *Room {
 		}
 		if h.rooms[string(id)] == nil {
 			r := newRoom(string(id), h.lib, s, time.Now)
+			r.from = from
 			h.rooms[r.id] = r
 			return r
 		}
@@ -259,7 +266,7 @@ func (h *Hub) handler() http.Handler {
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMessage)).Decode(&saved) == nil && saved.check(h.lib) == nil {
 			s = saved // the last settings of this host
 		}
-		room := h.create(s)
+		room := h.create(s, h.address(r))
 		if room == nil {
 			writeJSON(w, 503, map[string]string{"error": "full"})
 			return

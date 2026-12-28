@@ -161,6 +161,16 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await captain.press('Tab');
   await blue1.click('#blue >> text=Стать игроком');
   await host.waitForSelector('.start .go:not([disabled])');
+  // the settings come back from the server while the host is in the next field or in the middle of a number
+  await captain.focus();
+  await captain.press('Control+a');
+  await host.evaluate(() => { painted.delete($('setup')); lobby(); });
+  await host.keyboard.type('1');
+  await host.evaluate(() => { painted.delete($('setup')); lobby(); });
+  await host.keyboard.type('2');
+  assert.equal(await captain.inputValue(), '12', 'the place of the cursor is lost');
+  await captain.fill('11');
+  await captain.press('Tab');
   // two changes at once: both stay
   await host.evaluate(() => { change({ rows: 4 }); change({ cols: 6 }); });
   await red1.waitForFunction(() => S.settings.rows === 4 && S.settings.cols === 6);

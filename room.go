@@ -67,6 +67,7 @@ type Room struct {
 	used     map[string]bool  // cards of earlier games
 	wins     map[Color]int
 	empty    time.Time // since when nobody is connected
+	from     string    // the address of the client who made the room
 	entered  bool      // somebody was here
 	dead     bool      // the server removed this room
 	timer    *time.Timer

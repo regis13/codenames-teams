@@ -47,7 +47,14 @@ function paint(id, key, make) {
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
   painting = false;
   const same = old?.id && $(old.id); // a person who types stays in the field
-  if (same) { same.focus(); if (at !== null) same.setSelectionRange(at, at); }
+  if (same) {
+    same.focus();
+    if (at !== null) same.setSelectionRange(at, at);
+    else if (same.type === 'number') { // the old number is selected; behind a number that is not complete there is the cursor
+      const end = same.id.slice(4) in typed ? same.value.length : 0;
+      same.type = 'text'; same.setSelectionRange(end, same.value.length); same.type = 'number';
+    }
+  }
 }
 
 let toastTimer;
@@ -97,7 +104,7 @@ function connect() {
   socket.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'error') {
-      if (S) { S.settings = confirmed; painted.delete($('lobby')); lobby(); } // a refused setting goes back
+      if (S) { S.settings = confirmed; painted.delete($('setup')); lobby(); } // a refused setting goes back
       return toast(TEXT[LANG].err[m.error] || TEXT[LANG].err.action);
     }
     fails = 0;
@@ -182,7 +189,7 @@ function askName() {
 function enterRoom() {
   document.body.classList.add('in-room');
   $('main').replaceChildren(
-    h('aside.team.red', { id: 'red' }), h('section', { id: 'center' }, h('div', { id: 'bar' }), h('div', { id: 'board' }), h('div', { id: 'lobby' }), h('div', { id: 'hostbar' })),
+    h('aside.team.red', { id: 'red' }), h('section', { id: 'center' }, h('div', { id: 'bar' }), h('div', { id: 'board' }), h('div', { id: 'lobby' }, h('div', { id: 'begin' }), h('div', { id: 'setup' })), h('div', { id: 'hostbar' })),
     h('aside.team.blue', { id: 'blue' }), h('footer', { id: 'watchers' }));
   connect();
 }
@@ -380,10 +387,15 @@ const unfolded = {}; // what the user opened or closed stays so when the part is
 function lobby() {
   const s = S.settings, host = isHost();
   $('lobby').hidden = !!running();
-  if (running()) { delete unfolded.settings; return paint('lobby', null, () => ''); }
+  if (running()) { delete unfolded.settings; paint('begin', null, () => ''); return paint('setup', null, () => ''); }
   const present = (team) => S.players.filter((p) => p.team === team && p.online);
   const ready = ['red', 'blue'].every((c) => present(c).some((p) => p.captain) && present(c).some((p) => !p.captain));
-  paint('lobby', [s, host, player(S.host)?.name, S.own, S.pool, ready, !!S.game, sets.length], () => {
+  paint('begin', [host, player(S.host)?.name, ready, !!S.game], () => [
+    h('div.start', null, host ? h('button.big.go', { disabled: !ready, onclick: () => send('start') }, t(S.game ? 'nextGame' : 'start')) : h('p', null, t('waitHost', player(S.host)?.name)),
+      host ? h('button', { onclick: () => send('shuffle') }, '⤨ ' + t('shuffle')) : ''),
+    ready ? '' : h('p.dim', null, t('needs'))]);
+  // separate: what other players do does not disturb the host who types here
+  paint('setup', [s, host, player(S.host)?.name, S.own, S.pool, !!S.game, sets.length], () => {
     const [base, extra, black] = counts(s), all = s.rows * s.cols;
     const off = !host;
     const choice = (name, value, label) => h('button.choice', { disabled: off, 'aria-pressed': String(s[name] === value), onclick: () => change({ [name]: value }) }, label);
@@ -406,9 +418,6 @@ function lobby() {
       h('input', { type: 'checkbox', disabled: off, checked: s.sets.includes(x.id), onchange: (e) => change({ sets: e.target.checked ? [...s.sets, x.id] : s.sets.filter((y) => y !== x.id) }) }),
       h('span', null, x.name, x.adult ? h('b.adult', null, t('adult')) : ''), h('small', null, x.size));
     return [
-      h('div.start', null, host ? h('button.big.go', { disabled: !ready, onclick: () => send('start') }, t(S.game ? 'nextGame' : 'start')) : h('p', null, t('waitHost', player(S.host)?.name)),
-        host ? h('button', { onclick: () => send('shuffle') }, '⤨ ' + t('shuffle')) : ''),
-      ready ? '' : h('p.dim', null, t('needs')),
       h('details.settings', { open: unfolded.settings ?? !S.game, ontoggle: (e) => { unfolded.settings = e.target.open; } }, h('summary', null, t('settings')),
         off ? h('p.dim', null, t('onlyHost', player(S.host)?.name)) : '',
         h('fieldset', null, h('legend', null, t('cards')), h('div.row', null, kind('words'), kind('pictures')),

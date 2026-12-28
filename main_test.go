@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -147,22 +148,25 @@ func TestLimits(t *testing.T) {
 	lib := testLibrary(t, 60)
 	h := &Hub{lib: lib, rooms: map[string]*Room{}}
 	set := defaultSettings(lib)
-	used := h.create(set)
+	used := h.create(set, "a")
 	p, c, _ := used.connect("a", "a")
-	for range 2 * maxRooms { // rooms that nobody enters do not block the server and do not remove a room with people
-		if h.create(set) == nil {
+	left := h.create(set, "b")
+	q, d, _ := left.connect("b", "b")
+	left.disconnect(q, d)
+	for range 2 * maxRooms { // one client who makes many rooms pushes out only the own ones
+		if h.create(set, "x") == nil {
 			t.Fatal("full")
 		}
 	}
-	if len(h.rooms) != maxRooms || h.room(used.id) == nil {
-		t.Fatal(len(h.rooms), h.room(used.id))
+	if len(h.rooms) != maxEmpty+2 || h.room(used.id) == nil || h.room(left.id) == nil {
+		t.Fatal(len(h.rooms), h.room(used.id), h.room(left.id))
 	}
 	later := time.Now().Add(unusedTime + time.Second)
 	for _, r := range h.rooms {
 		r.now = func() time.Time { return later }
 	}
 	h.sweep()
-	if len(h.rooms) != 1 {
+	if len(h.rooms) != 2 {
 		t.Fatal(len(h.rooms))
 	}
 	used.disconnect(p, c)
@@ -202,23 +206,23 @@ func TestEvictSparesNewRooms(t *testing.T) {
 	lib := testLibrary(t, 60)
 	h := &Hub{lib: lib, rooms: map[string]*Room{}}
 	set := defaultSettings(lib)
-	for range maxRooms - 1 { // somebody makes many rooms and enters each of them once
-		r := h.create(set)
+	for i := range maxRooms - 1 { // clients with many addresses make rooms and enter each of them once
+		r := h.create(set, fmt.Sprint(i/10))
 		p, c, _ := r.connect("a", "a")
 		r.disconnect(p, c)
 	}
-	friend := h.create(set)
-	for range 100 {
-		h.create(set)
+	friend := h.create(set, "friend")
+	for i := range 100 {
+		h.create(set, fmt.Sprint("y", i))
 	}
-	if h.room(friend.id) == nil {
-		t.Fatal("the new room is gone before its host comes")
+	if h.room(friend.id) == nil || len(h.rooms) != maxRooms {
+		t.Fatal("the new room is gone before its host comes", len(h.rooms))
 	}
 	later := time.Now().Add(enterTime)
 	for _, r := range h.rooms {
 		r.now = func() time.Time { return later }
 	}
-	h.create(set)
+	h.create(set, "z")
 	if h.room(friend.id) != nil {
 		t.Fatal("a room that nobody entered must go first")
 	}
@@ -228,13 +232,13 @@ func TestManyRoomsAtTheSameTime(t *testing.T) {
 	lib := testLibrary(t, 60)
 	h := &Hub{lib: lib, rooms: map[string]*Room{}}
 	set := defaultSettings(lib)
-	for range maxRooms {
-		h.create(set)
+	for i := range maxRooms {
+		h.create(set, fmt.Sprint(i/10))
 	}
 	var wg sync.WaitGroup
-	for range 50 {
+	for i := range 50 {
 		wg.Go(func() {
-			if h.create(set) == nil {
+			if h.create(set, fmt.Sprint(i)) == nil {
 				t.Error("full")
 			}
 		})
