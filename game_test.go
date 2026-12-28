@@ -665,7 +665,7 @@ func TestDealRepeatsAndThemes(t *testing.T) {
 			t.Fatal(len(seen))
 		}
 		for th, n := range themes {
-			if n > 3 && th != "Х" { // each normal word has the theme Х: the limit is not possible there
+			if n > 3 && th != "Х" && game < 20 { // each normal word has the theme Х; later a level can have too few new words
 				t.Errorf("game %d: %d × %s", game, n, th)
 			}
 		}
@@ -684,6 +684,27 @@ func TestDealRepeatsAndThemes(t *testing.T) {
 	// the last cards of the pool: all of them, one time each
 	if got := deal(lib.pool(s)[:25], 25, s, used); len(got) != 25 {
 		t.Fatal(len(got))
+	}
+}
+
+func TestLevelsOfOtherSets(t *testing.T) {
+	lib := leveled(t)
+	s := defaultSettings(lib)
+	s.Sets, s.Levels, s.OwnWords = []string{"lev", "plain"}, []string{"hard"}, "с1"
+	has := map[string]bool{}
+	for _, it := range lib.pool(s) {
+		has[it.text] = true
+	}
+	// л1 is easy and is also in "plain"; с1 is normal, but it is an own word
+	if len(has) != 801 || has["л1"] || !has["с1"] || !has["п1"] || !has["т1"] {
+		t.Fatal(len(has), has["л1"], has["с1"])
+	}
+	many := "# name: x\n" + strings.Repeat("а\n", 30) + "б\teasy\t"
+	for i := range 30 {
+		many += fmt.Sprintf("т%d;", i)
+	}
+	if _, err := loadLibrary(fstest.MapFS{"words/bad.txt": {Data: []byte(many)}}); err == nil {
+		t.Error("too many themes")
 	}
 }
 

@@ -415,13 +415,13 @@ function lobby() {
     const list = sets.filter((x) => x.kind === s.kind), groups = [...new Set(list.map((x) => x.lang || ''))];
     groups.sort((a, b) => (b === LANG) - (a === LANG) || (a === '') - (b === ''));
     const setBox = (x) => h('label.set', { title: x.kind === 'words' ? x.some.join(', ') : null },
-      h('input', { type: 'checkbox', disabled: off, checked: s.sets.includes(x.id), onchange: (e) => change({ sets: e.target.checked ? [...s.sets, x.id] : s.sets.filter((y) => y !== x.id) }) }),
+      h('input', { type: 'checkbox', disabled: off, checked: s.sets.includes(x.id), onchange: (e) => change({ sets: e.target.checked ? [...S.settings.sets, x.id] : S.settings.sets.filter((y) => y !== x.id) }) }),
       h('span', null, x.name, x.adult ? h('b.adult', null, t('adult')) : ''), h('small', null, x.size));
     // levels, mix and themes: only for the selected sets that have them
     const chosen = list.filter((x) => s.sets.includes(x.id)), names = ['easy', 'normal', 'hard'];
     const levels = names.filter((l) => chosen.some((x) => x.levels?.[l])), on = levels.filter((l) => s.levels.includes(l));
     const level = (l) => h('label.check', null, h('input', { type: 'checkbox', disabled: off || (on.length === 1 && on[0] === l), checked: s.levels.includes(l),
-      onchange: (e) => change({ levels: names.filter((n) => (n === l ? e.target.checked : s.levels.includes(n))) }) }),
+      onchange: (e) => change({ levels: names.filter((n) => (n === l ? e.target.checked : S.settings.levels.includes(n))) }) }),
       t(l), h('small.dim', null, chosen.reduce((n, x) => n + (x.levels?.[l] || 0), 0)));
     const shares = { easier: { 2: [70, 30], 3: [50, 30, 20] }, harder: { 2: [30, 70], 3: [20, 30, 50] } }[s.mix]?.[on.length]; // as mixShares in deal.go
     const extras = [

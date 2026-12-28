@@ -81,9 +81,7 @@ func (s *Settings) check(lib *Library) error {
 	if !between(base, 1, 64) || !between(extra, 0, 64) || !between(black, 0, 64) || 2*base+extra+black > s.Rows*s.Cols {
 		return errors.New("cards")
 	}
-	if s.Sets == nil {
-		s.Sets = []string{}
-	}
+	s.Sets = append(make([]string, 0, len(s.Sets)), s.Sets...) // the room does not keep a large array of the decoder
 	slices.Sort(s.Sets)
 	s.Sets = slices.Compact(s.Sets)
 	for _, id := range s.Sets {

@@ -100,8 +100,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await box('середні').uncheck();
   await host.waitForSelector('.mixes', { state: 'detached' });
   assert.equal(await box('складні').isDisabled(), true, 'one level stays');
-  await box('легкі').check();
-  await box('середні').check();
+  await host.evaluate(() => document.querySelectorAll('.levels input:not(:checked)').forEach((x) => x.click())); // two clicks at once
   await red1.waitForFunction(() => S.settings.levels.length === 3 && S.pool === 120);
   await box('Обычные слова').check();
   await box('Рівні (тест)').uncheck();

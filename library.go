@@ -45,7 +45,10 @@ type Library struct {
 	pics map[string]fs.FS // picture set → its directory
 }
 
-const maxWord = 40
+const (
+	maxWord   = 40
+	maxThemes = 20
+)
 
 func plainWord(line string) string {
 	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
@@ -89,9 +92,12 @@ func readSet(text string) ([]item, error) {
 			}
 		}
 		for t := range strings.SplitSeq(themes, ";") {
-			if t = plainWord(t); t != "" {
+			if t = plainWord(t); t != "" && !slices.Contains(it.themes, t) {
 				it.themes = append(it.themes, t)
 			}
+		}
+		if len(it.themes) > maxThemes {
+			return nil, fmt.Errorf("the word %q has more than %d themes", it.text, maxThemes)
 		}
 		words = append(words, it)
 	}
@@ -209,16 +215,19 @@ func (l *Library) first(kind string) *Set {
 	return nil
 }
 
-// pool gives all different cards of the selected sets and levels. A word with a level comes before the same word without one.
+// pool gives all different cards of the selected sets and levels, and the own words. If a selected set gives a word
+// a level, this level is also valid for the same word in a selected set without levels.
 func (l *Library) pool(s Settings) []item {
 	var pool []item
-	seen := map[string]bool{}
+	seen, off := map[string]bool{}, map[string]bool{} // off: the level of the word is not selected
 	add := func(items []item, leveled bool) {
 		for _, it := range items {
-			if it.level > 0 != leveled || leveled && !slices.Contains(s.Levels, levelNames[it.level-1]) {
+			if it.level > 0 != leveled {
 				continue
 			}
-			if !seen[it.key] {
+			if leveled && !slices.Contains(s.Levels, levelNames[it.level-1]) {
+				off[it.key] = true
+			} else if !seen[it.key] && (leveled || !off[it.key]) {
 				seen[it.key] = true
 				pool = append(pool, it)
 			}
@@ -232,6 +241,7 @@ func (l *Library) pool(s Settings) []item {
 		}
 	}
 	if s.Kind == "words" {
+		clear(off) // the host wants the own words in any case
 		add(splitWords(s.OwnWords), false)
 	}
 	return pool
