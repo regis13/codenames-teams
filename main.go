@@ -10,13 +10,16 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,6 +38,7 @@ var version = "dev"
 
 const (
 	maxRooms   = 300
+	maxSockets = 300 // connections of all rooms together
 	maxMessage = 64 << 10
 	pingEvery  = 15 * time.Second
 	cookieName = "codenames-player"
@@ -46,6 +50,7 @@ type Hub struct {
 	lib   *Library
 	mu    sync.Mutex
 	rooms map[string]*Room
+	conns atomic.Int32
 }
 
 func (h *Hub) room(id string) *Room {
@@ -56,7 +61,49 @@ func (h *Hub) room(id string) *Room {
 
 const roomChars = "abcdefghjkmnpqrstuvwxyz23456789"
 
+func (h *Hub) list() []*Room {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Collect(maps.Values(h.rooms))
+}
+
+func (h *Hub) forget(r *Room) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.rooms, r.id)
+}
+
+// evict removes one empty room: a room that nobody entered, if there is one, or the room that is empty for the longest time.
+func (h *Hub) evict() {
+	var oldest *Room
+	var since time.Time
+	var used bool
+	for _, r := range h.list() {
+		r.mu.Lock()
+		empty, entered := r.empty, r.entered
+		r.mu.Unlock()
+		if !empty.IsZero() && (oldest == nil || used && !entered || used == entered && empty.Before(since)) {
+			oldest, since, used = r, empty, entered
+		}
+	}
+	if oldest == nil {
+		return
+	}
+	oldest.mu.Lock()
+	closed := oldest.close()
+	oldest.mu.Unlock()
+	if closed {
+		h.forget(oldest)
+	}
+}
+
 func (h *Hub) create(s Settings) *Room {
+	h.mu.Lock()
+	full := len(h.rooms) >= maxRooms
+	h.mu.Unlock()
+	if full {
+		h.evict()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.rooms) >= maxRooms {
@@ -76,17 +123,9 @@ func (h *Hub) create(s Settings) *Room {
 }
 
 func (h *Hub) sweep() {
-	h.mu.Lock()
-	rooms := make([]*Room, 0, len(h.rooms))
-	for _, r := range h.rooms {
-		rooms = append(rooms, r)
-	}
-	h.mu.Unlock()
-	for _, r := range rooms {
+	for _, r := range h.list() {
 		if r.sweep() {
-			h.mu.Lock()
-			delete(h.rooms, r.id)
-			h.mu.Unlock()
+			h.forget(r)
 		}
 	}
 }
@@ -180,6 +219,11 @@ func (h *Hub) socket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "open the page first", http.StatusForbidden)
 		return
 	}
+	defer h.conns.Add(-1)
+	if h.conns.Add(1) > maxSockets {
+		http.Error(w, "full", http.StatusServiceUnavailable) // the page tries again
+		return
+	}
 	ws, err := websocket.Accept(w, r, nil) // refuses other origins
 	if err != nil {
 		return
@@ -191,7 +235,18 @@ func (h *Hub) socket(w http.ResponseWriter, r *http.Request) {
 		ws.Close(closeNoRoom, "no room")
 		return
 	}
-	player, link, err := room.connect(c.Value, r.URL.Query().Get("name"))
+	var hello Action // the first message has the name: it must not be in the URL, which proxies write to their logs
+	first, stop := context.WithTimeout(r.Context(), 10*time.Second)
+	_, data, err := ws.Read(first)
+	stop()
+	if err != nil || json.Unmarshal(data, &hello) != nil || hello.Type != "hello" {
+		return
+	}
+	player, link, err := room.connect(c.Value, hello.Name)
+	if err == errGone {
+		ws.Close(closeNoRoom, "no room")
+		return
+	}
 	if err != nil {
 		ws.Close(closeFull, "full")
 		return

@@ -94,7 +94,7 @@ func TestSocket(t *testing.T) {
 		if origin != "" {
 			h.Set("Origin", origin)
 		}
-		return websocket.Dial(ctx, s.URL+"/ws/"+room+"?name=Ira", &websocket.DialOptions{HTTPClient: c, HTTPHeader: h})
+		return websocket.Dial(ctx, s.URL+"/ws/"+room, &websocket.DialOptions{HTTPClient: c, HTTPHeader: h})
 	}
 	room := createRoom(t, c, s.URL, `{"kind":"words","sets":["uk-basic"],"rows":6,"cols":6,"autoCards":true,"hintMode":"text"}`)
 	if _, res, err := dial(c, room, ""); err == nil || res.StatusCode != 403 {
@@ -115,6 +115,7 @@ func TestSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ws.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","name":"Ira"}`))
 	read := func() (v struct {
 		stateView
 		Error string
@@ -137,5 +138,50 @@ func TestSocket(t *testing.T) {
 	ws.Write(ctx, websocket.MessageText, []byte(`{"type":"captain","team":"red"}`))
 	if v := read(); !v.Players[0].Captain {
 		t.Fatalf("%+v", v)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	lib := testLibrary(t, 60)
+	h := &Hub{lib: lib, rooms: map[string]*Room{}}
+	set := defaultSettings(lib)
+	used := h.create(set)
+	p, c, _ := used.connect("a", "a")
+	left := h.create(set)
+	q, d, _ := left.connect("b", "b")
+	left.disconnect(q, d)
+	for range 2 * maxRooms { // rooms that nobody enters do not block the server and do not remove used rooms
+		if h.create(set) == nil {
+			t.Fatal("full")
+		}
+	}
+	if len(h.rooms) != maxRooms || h.room(used.id) == nil || h.room(left.id) == nil {
+		t.Fatal(len(h.rooms), h.room(used.id), h.room(left.id))
+	}
+	later := time.Now().Add(unusedTime + time.Second)
+	for _, r := range h.rooms {
+		r.now = func() time.Time { return later }
+	}
+	h.sweep()
+	if len(h.rooms) != 2 {
+		t.Fatal(len(h.rooms))
+	}
+	used.disconnect(p, c)
+	later = later.Add(roomTime + time.Second)
+	h.sweep()
+	if _, _, err := used.connect("a", "a"); len(h.rooms) != 0 || err != errGone {
+		t.Fatal(len(h.rooms), err)
+	}
+
+	s := httptest.NewServer(h.handler())
+	defer s.Close()
+	b := browser()
+	b.Get(s.URL + "/")
+	h.conns.Store(maxSockets)
+	if res, err := b.Get(s.URL + "/ws/abcdef"); err != nil || res.StatusCode != 503 {
+		t.Fatal(res, err)
+	}
+	if h.conns.Load() != maxSockets {
+		t.Fatal(h.conns.Load())
 	}
 }

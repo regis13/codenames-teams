@@ -8,24 +8,32 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 const (
-	graceTime   = 5 * time.Second  // a reload of the page is not an absence
-	hostTime    = 30 * time.Second // an absent host loses the role
-	forgetTime  = 3 * time.Minute  // absent players leave the list when no game runs
-	roomTime    = 2 * time.Hour    // an empty room is removed
-	maxPlayers  = 40
-	maxConns    = 6 // browser tabs per player
-	maxName     = 20
-	sendBacklog = 16
+	graceTime  = 5 * time.Second  // a reload of the page is not an absence
+	hostTime   = 30 * time.Second // an absent host loses the role
+	forgetTime = 3 * time.Minute  // absent players leave the list when no game runs
+	roomTime   = 2 * time.Hour    // an empty room is removed
+	unusedTime = 3 * time.Minute  // a room that nobody entered is removed
+	maxPlayers = 40
+	maxConns   = 6 // browser tabs per player
+	maxName    = 20
 )
 
 type conn struct {
-	out    chan []byte
+	out    chan []byte // holds only the newest state
 	kicked bool
 	closed bool
+}
+
+// send replaces a state that the browser did not take yet. Only the owner of the room lock may call it.
+func (c *conn) send(msg []byte) {
+	select {
+	case <-c.out:
+	default:
+	}
+	c.out <- msg
 }
 
 type Player struct {
@@ -50,10 +58,14 @@ type Room struct {
 	captain  map[Color]string
 	settings Settings
 	game     *Game
-	bound    map[string]Color // the team of each player in the present game
+	pool     int              // number of cards in the selected sets
+	own      int              // number of own words
+	bound    map[string]Color // the team of each browser (token) in the present game
 	used     map[string]bool  // cards of earlier games
 	wins     map[Color]int
-	empty    time.Time
+	empty    time.Time // since when nobody is connected
+	entered  bool      // somebody was here
+	dead     bool      // the server removed this room
 	timer    *time.Timer
 }
 
@@ -66,12 +78,19 @@ var (
 	errPlayers = errors.New("need-players")
 	errFew     = errors.New("few-cards")
 	errFull    = errors.New("full")
+	errGone    = errors.New("gone")
 	errAction  = errors.New("action")
 )
 
 func newRoom(id string, lib *Library, settings Settings, now func() time.Time) *Room {
-	return &Room{id: id, lib: lib, now: now, settings: settings, captain: map[Color]string{}, bound: map[string]Color{},
+	r := &Room{id: id, lib: lib, now: now, captain: map[Color]string{}, bound: map[string]Color{},
 		used: map[string]bool{}, wins: map[Color]int{Red: 0, Blue: 0}, empty: now()}
+	r.configure(settings)
+	return r
+}
+
+func (r *Room) configure(s Settings) {
+	r.settings, r.pool, r.own = s, len(r.lib.pool(s)), len(splitWords(s.OwnWords))
 }
 
 func (r *Room) player(id string) *Player {
@@ -86,12 +105,7 @@ func (r *Room) player(id string) *Player {
 func (r *Room) running() bool { return r.game != nil && !r.game.over() }
 
 func cleanName(s string) string {
-	s = strings.Join(strings.Fields(strings.Map(func(c rune) rune {
-		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) && c != '\u200d' {
-			return -1
-		}
-		return c
-	}, s)), " ")
+	s = clean(s)
 	if n := []rune(s); len(n) > maxName {
 		s = strings.TrimSpace(string(n[:maxName]))
 	}
@@ -122,6 +136,9 @@ func (r *Room) setName(p *Player, name string) {
 func (r *Room) connect(token, name string) (*Player, *conn, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.dead {
+		return nil, nil, errGone
+	}
 	var p *Player
 	for _, o := range r.players {
 		if o.token == token {
@@ -140,8 +157,8 @@ func (r *Room) connect(token, name string) (*Player, *conn, error) {
 	if len(p.conns) >= maxConns {
 		return nil, nil, errFull
 	}
-	c := &conn{out: make(chan []byte, sendBacklog)}
-	p.conns[c] = true
+	c := &conn{out: make(chan []byte, 1)}
+	p.conns[c], r.entered = true, true
 	if r.player(r.host) == nil {
 		r.host = p.ID
 	}
@@ -171,7 +188,7 @@ func (r *Room) drop(p *Player, c *conn) {
 func (r *Room) guessers(team Color) []string {
 	var ids []string
 	for _, p := range r.players {
-		if p.Team == team && r.captain[team] != p.ID && p.online(r.now()) && !(r.running() && r.game.saw[p.ID]) {
+		if p.Team == team && r.captain[team] != p.ID && p.online(r.now()) && !(r.running() && r.game.saw[p.token]) {
 			ids = append(ids, p.ID)
 		}
 	}
@@ -215,11 +232,7 @@ func (r *Room) changed() {
 		}
 		msg := r.state(p, now)
 		for c := range p.conns {
-			select {
-			case c.out <- msg:
-			default:
-				r.drop(p, c) // too slow; the browser connects again
-			}
+			c.send(msg)
 		}
 	}
 	r.arm(now)
@@ -262,11 +275,8 @@ func (r *Room) sweep() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
-	if !r.empty.IsZero() && now.Sub(r.empty) > roomTime {
-		if r.timer != nil {
-			r.timer.Stop()
-		}
-		return true
+	if limit := map[bool]time.Duration{true: roomTime, false: unusedTime}[r.entered]; !r.empty.IsZero() && now.Sub(r.empty) > limit {
+		return r.close()
 	}
 	if !r.running() && r.empty.IsZero() {
 		before := len(r.players)
@@ -280,6 +290,18 @@ func (r *Room) sweep() bool {
 		}
 	}
 	return false
+}
+
+// close ends an empty room; the caller holds the lock.
+func (r *Room) close() bool {
+	if r.empty.IsZero() {
+		return false
+	}
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.dead = true
+	return true
 }
 
 func (r *Room) remove(p *Player) {
@@ -355,7 +377,7 @@ func (r *Room) act(p *Player, a Action, now time.Time) error {
 		if err := s.check(r.lib); err != nil {
 			return err
 		}
-		r.settings = s
+		r.configure(s)
 	case "start":
 		return r.start(now)
 	case "stop":
@@ -401,7 +423,7 @@ func (r *Room) act(p *Player, a Action, now time.Time) error {
 		if r.game == nil {
 			return errPhase
 		}
-		if r.game.saw[p.ID] {
+		if r.game.saw[p.token] {
 			return errSaw
 		}
 		if p.Team == "" || isCaptain {
@@ -421,7 +443,7 @@ func (r *Room) join(p *Player, team Color, captain bool, now time.Time) error {
 		return errAction
 	}
 	if r.running() {
-		if old := r.bound[p.ID]; old != "" && team != "" && team != old {
+		if old := r.bound[p.token]; old != "" && team != "" && team != old {
 			return errLocked
 		}
 	}
@@ -441,10 +463,10 @@ func (r *Room) join(p *Player, team Color, captain bool, now time.Time) error {
 	}
 	if r.running() {
 		if team != "" {
-			r.bound[p.ID] = team
+			r.bound[p.token] = team
 		}
 		if captain {
-			r.game.saw[p.ID] = true
+			r.game.saw[p.token] = true
 		}
 	}
 	return nil
@@ -517,11 +539,11 @@ func (r *Room) start(now time.Time) error {
 	r.bound = map[string]Color{}
 	for _, p := range r.players {
 		if p.Team != "" {
-			r.bound[p.ID] = p.Team
+			r.bound[p.token] = p.Team
 		}
 	}
 	for _, id := range r.captain {
-		r.game.saw[id] = true
+		r.game.saw[r.player(id).token] = true
 	}
 	return nil
 }
@@ -547,7 +569,8 @@ type gameView struct {
 	ClockMs *int64         `json:"clockMs"` // rest of the turn, null = no limit
 	Paused  bool           `json:"paused"`
 	Winner  Color          `json:"winner"`
-	Log     []Event        `json:"log"`
+	Log     []Event        `json:"log"`    // the last events
+	Events  int            `json:"events"` // number of all events
 	Rows    int            `json:"rows"`
 	Cols    int            `json:"cols"`
 	Key     bool           `json:"key"` // this player sees all colors
@@ -568,19 +591,16 @@ type stateView struct {
 
 func (r *Room) state(p *Player, now time.Time) []byte {
 	v := stateView{Type: "state", Room: r.id, You: p.ID, Host: r.host, Settings: r.settings, Wins: r.wins,
-		Own: len(splitWords(r.settings.OwnWords)), Players: []playerView{}}
+		Own: r.own, Pool: r.pool, Players: []playerView{}}
 	v.Settings.OwnWords = ""
-	if !r.running() {
-		v.Pool = len(r.lib.pool(r.settings))
-	}
 	for _, o := range r.players {
 		v.Players = append(v.Players, playerView{o.ID, o.Name, o.Team, o.Team != "" && r.captain[o.Team] == o.ID, o.online(now),
-			r.running() && r.game.saw[o.ID]})
+			r.running() && r.game.saw[o.token]})
 	}
 	if g := r.game; g != nil {
 		key := g.over() || p.Team != "" && r.captain[p.Team] == p.ID
 		w := &gameView{Cards: append([]Card(nil), g.cards...), Left: g.left, Turn: g.turn, Hint: g.hint, Guesses: g.guesses,
-			Picks: g.picks, Paused: g.paused(), Winner: g.winner, Log: g.log, Rows: g.set.Rows, Cols: g.set.Cols, Key: key}
+			Picks: g.picks, Paused: g.paused(), Winner: g.winner, Log: g.log, Events: g.events, Rows: g.set.Rows, Cols: g.set.Cols, Key: key}
 		if w.Log == nil {
 			w.Log = []Event{}
 		}

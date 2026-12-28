@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // The rules of one game. No I/O and no clock: every call gets the present time, so the tests do not wait.
@@ -32,6 +33,7 @@ const (
 	noLimit   = -1
 	maxHint   = 60
 	maxNumber = 9
+	maxLog    = 200 // events of the history; more than any normal game has
 )
 
 type Card struct {
@@ -72,8 +74,9 @@ type Game struct {
 	deadline    time.Time // zero = no limit
 	pausedAt    time.Time // zero = not paused
 	winner      Color
-	log         []Event
-	saw         map[string]bool // players who saw the key can not guess in this game
+	log         []Event         // the last maxLog events
+	events      int             // number of all events
+	saw         map[string]bool // browsers (tokens) that saw the key can not guess in this game
 	set         Settings
 }
 
@@ -139,17 +142,38 @@ func (g *Game) setPause(on bool, now time.Time) {
 	g.pausedAt = time.Time{}
 }
 
-// normalize gives the form in which words are compared: no case, no accents of the apostrophe kind, ё = е.
+func (g *Game) add(e Event) {
+	g.events++
+	g.log = append(g.log, e)
+	if n := len(g.log) - maxLog; n > 0 {
+		g.log = slices.Delete(g.log, 0, n)
+	}
+}
+
+// clean makes one line of a text and removes invisible characters. It keeps the joiner in emoji.
+func clean(s string) string {
+	return strings.Join(strings.Fields(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) && !unicode.IsSpace(c) || unicode.Is(unicode.Cf, c) && c != '\u200d' {
+			return -1
+		}
+		return c
+	}, s)), " ")
+}
+
+var composed = strings.NewReplacer("ё", "е", "е\u0308", "е", "и\u0306", "й", "і\u0308", "ї", "у\u0306", "ў")
+
+// normalize gives the form in which words are compared: no case, accents, apostrophes or invisible characters, ё = е.
 func normalize(s string) string {
-	return strings.Map(func(r rune) rune {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		switch r {
-		case 'ё':
-			return 'е'
-		case '\'', '’', 'ʼ', '`', '\u0301', '\u00ad':
+		case '\'', '’', 'ʼ', '`', '\u115f', '\u1160', '\u2800', '\u3164', '\uffa0':
+			return -1
+		}
+		if unicode.In(r, unicode.Cf, unicode.Mn) {
 			return -1
 		}
 		return r
-	}, strings.ToLower(strings.Join(strings.Fields(s), " ")))
+	}, composed.Replace(strings.ToLower(clean(s))))), " ")
 }
 
 func isSeparator(r rune) bool { return strings.ContainsRune(" ,.;:!?\"«»()/", r) }
@@ -161,8 +185,8 @@ func (g *Game) giveHint(team Color, text string, number int, by string, now time
 	if team != g.turn {
 		return errTurn
 	}
-	text = strings.Join(strings.Fields(text), " ")
-	if text == "" || len([]rune(text)) > maxHint {
+	text = clean(text)
+	if normalize(text) == "" || len([]rune(text)) > maxHint {
 		return errHint
 	}
 	if g.set.HintMode == "word" && strings.ContainsFunc(text, isSeparator) {
@@ -183,7 +207,7 @@ func (g *Game) giveHint(team Color, text string, number int, by string, now time
 	if g.set.Limit && number > 0 {
 		g.guesses = number + 1
 	}
-	g.log = append(g.log, Event{Kind: "hint", Team: team, Hint: g.hint, Card: -1, By: by})
+	g.add(Event{Kind: "hint", Team: team, Hint: g.hint, Card: -1, By: by})
 	g.picks = map[string]int{}
 	g.startClock(now, g.set.TeamTime)
 	return nil
@@ -231,7 +255,10 @@ func (g *Game) agree(guessers []string, now time.Time) {
 		}
 	}
 	if g.pending == nil || g.pending.target != target {
-		g.pending = &pending{target, now.Add(pickDelay)}
+		g.pending = nil
+		if g.deadline.IsZero() || now.Before(g.deadline) { // after the end of the time no new countdown starts
+			g.pending = &pending{target, now.Add(pickDelay)}
+		}
 	}
 }
 
@@ -274,7 +301,7 @@ func (g *Game) next() time.Time {
 func (g *Game) open(i int, now time.Time) {
 	c := &g.cards[i]
 	c.Open = true
-	g.log = append(g.log, Event{Kind: "open", Team: g.turn, Card: i, Color: c.Color})
+	g.add(Event{Kind: "open", Team: g.turn, Card: i, Color: c.Color})
 	if c.Color == Black {
 		g.win(g.turn.other())
 		return
@@ -306,13 +333,13 @@ func (g *Game) win(team Color) {
 	g.winner = team
 	g.deadline, g.pending, g.hint = time.Time{}, nil, nil
 	g.picks = map[string]int{}
-	g.log = append(g.log, Event{Kind: "win", Team: team, Card: -1})
+	g.add(Event{Kind: "win", Team: team, Card: -1})
 }
 
 // endTurn gives the turn to the other team. An empty reason is not written: the opened card explains it.
 func (g *Game) endTurn(reason string, now time.Time) {
 	if reason != "" {
-		g.log = append(g.log, Event{Kind: reason, Team: g.turn, Card: -1})
+		g.add(Event{Kind: reason, Team: g.turn, Card: -1})
 	}
 	g.turn = g.turn.other()
 	g.hint, g.pending, g.guesses = nil, nil, 0

@@ -9,13 +9,14 @@ jobs:
   image:
     runs-on: ubuntu-24.04   # Playwright in e2e does not support a newer one yet
     timeout-minutes: 15
-    permissions: {contents: read, packages: write}
-    env: {IMAGE: "ghcr.io/${{ github.repository }}"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - name: Build (the Dockerfile also runs go vet and the Go tests)
-        run: docker build --build-arg "VERSION=${GITHUB_SHA::7}" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t game .
+        run: docker build --provenance=false --build-arg "VERSION=${GITHUB_SHA::7}" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t game .
+      - run: docker save game | gzip > image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: image, path: image.tar.gz, retention-days: 1, compression-level: 0}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: 22}
       - name: Play a game in the browser
@@ -29,10 +30,18 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: screenshots, path: e2e/shots, retention-days: 14, if-no-files-found: ignore}
+  store: # a separate job: the code from npm never runs with the right to write packages
+    needs: image
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {packages: write}
+    env: {IMAGE: "ghcr.io/${{ github.repository }}"}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: image}
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
         with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ github.token }}"}
-      - name: Store the image
-        if: github.event_name != 'pull_request'
-        run: |
+      - run: |
+          docker load -q -i image.tar.gz
           for tag in "${GITHUB_SHA::7}" latest; do docker tag game "$IMAGE:$tag"; docker push -q "$IMAGE:$tag"; done

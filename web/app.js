@@ -85,7 +85,8 @@ function connect() {
   clearTimeout(retry);
   if (stopped) return;
   const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  const socket = ws = new WebSocket(`${scheme}${location.host}/ws/${roomID}?name=${encodeURIComponent(store.get('name') || '')}`);
+  const socket = ws = new WebSocket(`${scheme}${location.host}/ws/${roomID}`);
+  socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', name: store.get('name') || '' }));
   socket.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'error') return toast(TEXT[LANG].err[m.error] || TEXT[LANG].err.action);
@@ -188,11 +189,11 @@ function render(old) {
 function sounds(old) {
   if (!old?.game || !S.game) return;
   const a = old.game, b = S.game;
-  if (b.log.length > a.log.length) {
-    const kind = b.log.at(-1).kind;
+  if (b.events > a.events) {
+    const kind = b.log.at(-1).kind, fresh = b.log.slice(a.events - b.events);
     if (kind === 'win') beep([523, 0, 0.2], [659, 0.15, 0.2], [784, 0.3, 0.4]);
-    else if (b.log.slice(a.log.length).some((e) => e.kind === 'hint')) beep([660, 0], [880, 0.12, 0.25]);
-    else if (b.log.slice(a.log.length).some((e) => e.kind === 'open')) beep([330, 0, 0.18]);
+    else if (fresh.some((e) => e.kind === 'hint')) beep([660, 0], [880, 0.12, 0.25]);
+    else if (fresh.some((e) => e.kind === 'open')) beep([330, 0, 0.18]);
   } else if (Object.keys(b.picks).length > Object.keys(a.picks).length) beep([520, 0, 0.04, 0.04]);
 }
 
@@ -253,7 +254,7 @@ function bar() {
   if (!g.hint) {
     if (!mine || !m.captain) return paint('bar', ['wait', g.turn], () => [h('strong', null, t(g.turn)), h('span', null, t('capThinks')), barClock()]);
     const word = S.settings.hintMode === 'word';
-    return paint('bar', ['hint', g.log.length, word], () => {
+    return paint('bar', ['hint', g.events, word], () => {
       const input = h('input.hint', { maxlength: 60, placeholder: t(word ? 'hintPlace1' : 'hintPlace2'), 'aria-label': t('yourHint'), autocomplete: 'off', enterkeyhint: 'send' });
       const count = h('select', { 'aria-label': t('number') }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, -1].map((n) => h('option', { value: n }, num(n))));
       const go = () => { if (input.value.trim()) send('hint', { text: input.value, number: Number(count.value) }); else input.focus(); };
@@ -375,10 +376,11 @@ function lobby() {
           s.timer ? [h('div.row', null, number('firstTime', t('firstTime'), 1800), number('captainTime', t('captainTime'), 1800), number('teamTime', t('teamTime'), 1800), number('bonusTime', t('bonusTime'), 1800)), h('p.dim', null, t('zero'))] : ''))];
   });
 }
+let draft = null; // own words that are not saved yet; the part can be painted again at each moment
 function ownWords() {
-  const area = h('textarea', { rows: 6, maxlength: 20000, 'aria-label': t('ownWords') });
-  area.value = S.own ? store.get('own') || '' : '';
-  return [h('p.dim', null, t('ownHelp')), area, h('button', { onclick: () => { store.set('own', area.value); change({}, area.value); } }, t('save'))];
+  const area = h('textarea', { rows: 6, maxlength: 20000, 'aria-label': t('ownWords'), oninput: () => { draft = area.value; } });
+  area.value = draft ?? (S.own ? store.get('own') || '' : '');
+  return [h('p.dim', null, t('ownHelp')), area, h('button', { onclick: () => { draft = null; store.set('own', area.value); change({}, area.value); } }, t('save'))];
 }
 
 function hostBar() {

@@ -494,3 +494,76 @@ func TestLibraryRefusesBadSets(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryHasALimit(t *testing.T) {
+	x := newTable(t, nil)
+	g := x.begin()
+	for range 3 * maxLog {
+		x.ok("rc", Action{Type: "skip"})
+	}
+	if len(g.log) != maxLog || g.events != 3*maxLog {
+		t.Fatal(len(g.log), g.events)
+	}
+	if v := x.view("w"); len(v.Game.Log) != maxLog || v.Game.Events != 3*maxLog {
+		t.Fatal(len(v.Game.Log), v.Game.Events)
+	}
+}
+
+func TestSlowBrowserGetsTheNewestState(t *testing.T) {
+	x := newTable(t, nil)
+	x.drain()
+	for i := range 50 {
+		if err := x.r.do(x.p["w"], Action{Type: "name", Name: fmt.Sprint("n", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(x.c["b1"].out); n != 1 {
+		t.Fatal(n, "states wait")
+	}
+	if msg := string(<-x.c["b1"].out); !strings.Contains(msg, `"n49"`) {
+		t.Fatal(msg)
+	}
+}
+
+func TestNoNewCountdownAfterTheTime(t *testing.T) {
+	x := newTable(t, func(s *Settings) { s.Timer, s.FirstTime, s.TeamTime = true, 0, 5 })
+	g := x.begin()
+	x.ok("rc", Action{Type: "hint", Text: "подсказка", Number: 2})
+	x.ok("r2", Action{Type: "team"}) // r1 is the only guesser
+	for i := range 20 {
+		x.wait(time.Second)
+		if g.turn != Red {
+			break
+		}
+		x.ok("r1", Action{Type: "pick", Card: i % 2})
+	}
+	if g.turn != Blue || x.clock.After(g.deadline) || g.log[len(g.log)-1].Kind != "time" {
+		t.Fatal(g.turn, g.log)
+	}
+}
+
+func TestKickedCaptainStillKnowsTheKey(t *testing.T) {
+	x := newTable(t, nil)
+	x.ok("rc", Action{Type: "host", Player: x.p["w"].ID})
+	x.ok("w", Action{Type: "start"})
+	x.ok("w", Action{Type: "kick", Player: x.p["rc"].ID})
+	x.enter("rc")
+	x.no(errLocked, "rc", Action{Type: "team", Team: Blue})
+	x.ok("rc", Action{Type: "team", Team: Red})
+	x.no(errSaw, "rc", Action{Type: "pick", Card: 0})
+}
+
+func TestInvisibleCharactersInHints(t *testing.T) {
+	x := newTable(t, nil)
+	g := x.begin()
+	word := g.cards[0].Text
+	for _, bad := range []string{word + "\u200b", word[:2] + "\u200d" + word[2:], word + "\u034f", "\u3164" + word, "\x01" + word} {
+		x.no(errOnCard, "rc", Action{Type: "hint", Text: bad, Number: 1})
+	}
+	for _, bad := range []string{"\u200b", "\u200d", "\u3164", "\u2800"} {
+		x.no(errHint, "rc", Action{Type: "hint", Text: bad, Number: 1})
+	}
+	if normalize("и\u0306оё") != normalize("йое") || normalize("ї") != normalize("і\u0308") {
+		t.Fatal("two forms of the same letter are different")
+	}
+}
