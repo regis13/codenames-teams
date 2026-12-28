@@ -42,6 +42,7 @@ const (
 	maxSockets = 300 // connections of all rooms together
 	maxAddress = 60  // connections from one address: a family or a dormitory
 	sockBuffer = 32 << 10
+	maxCreate  = 50 // requests for a new room at the same time; each can hold maxMessage
 	maxMessage = 64 << 10
 	pingEvery  = 15 * time.Second
 	cookieName = "codenames-player"
@@ -232,7 +233,15 @@ func (h *Hub) handler() http.Handler {
 	mux.HandleFunc("GET /api/sets", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"sets": h.lib.sets, "version": version, "home": os.Getenv("HOME_URL")})
 	})
+	creating := make(chan struct{}, maxCreate)
 	mux.HandleFunc("POST /api/rooms", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case creating <- struct{}{}:
+			defer func() { <-creating }()
+		default:
+			writeJSON(w, 503, map[string]string{"error": "full"})
+			return
+		}
 		if r.Header.Get("Content-Type") != "application/json" { // a form of another site can not send this type
 			writeJSON(w, 415, map[string]string{"error": "action"})
 			return

@@ -221,7 +221,7 @@ func TestManyRoomsAtTheSameTime(t *testing.T) {
 
 func TestSlowRequestEnds(t *testing.T) {
 	srv := newServer("", (&Hub{lib: testLibrary(t, 60), rooms: map[string]*Room{}}).handler())
-	srv.ReadTimeout = 200 * time.Millisecond
+	srv.ReadTimeout = time.Second
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -233,6 +233,19 @@ func TestSlowRequestEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	io.WriteString(c, "POST /api/rooms HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 60000\r\n\r\n{")
+	time.Sleep(50 * time.Millisecond)
+	for range maxCreate - 1 { // the same from many clients
+		d, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		io.WriteString(d, "POST /api/rooms HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 60000\r\n\r\n{")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if res, err := http.Post("http://"+l.Addr().String()+"/api/rooms", "application/json", strings.NewReader("{}")); err != nil || res.StatusCode != 503 {
+		t.Fatal(res, err)
+	}
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.ReadAll(c); err != nil {
 		t.Fatal("the server waits for the body: ", err)

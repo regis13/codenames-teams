@@ -54,12 +54,12 @@ function toast(text) {
 
 // ---------- sound ----------
 let audio, muted = store.get('muted') === '1';
-document.addEventListener('pointerdown', () => { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); }, { passive: true });
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); }, { passive: true });
 function beep(...notes) {
   if (muted || !audio || audio.state !== 'running') return;
-  notes.forEach(([freq, at, length = 0.12, volume = 0.08]) => {
+  notes.forEach(([freq, at, length = 0.12, volume = 0.14, type = 'sine']) => {
     const o = audio.createOscillator(), g = audio.createGain(), s = audio.currentTime + at;
-    o.frequency.value = freq;
+    o.frequency.value = freq; o.type = type;
     g.gain.setValueAtTime(volume, s);
     g.gain.exponentialRampToValueAtTime(0.0001, s + length);
     o.connect(g).connect(audio.destination);
@@ -186,15 +186,31 @@ function render(old) {
   tick();
 }
 
+// flash shows a short large message over the field: the end of the time, the next turn.
+let flashTimer;
+function flash(team, ...lines) {
+  $('flash').className = team;
+  $('flash').replaceChildren(...lines.filter(Boolean).map((x) => h('div', null, x)));
+  $('flash').hidden = false;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { $('flash').hidden = true; }, 2600);
+}
+
 function sounds(old) {
-  if (!old?.game || !S.game) return;
-  const a = old.game, b = S.game;
-  if (b.events > a.events) {
-    const kind = b.log.at(-1).kind, fresh = b.log.slice(a.events - b.events);
-    if (kind === 'win') beep([523, 0, 0.2], [659, 0.15, 0.2], [784, 0.3, 0.4]);
-    else if (fresh.some((e) => e.kind === 'hint')) beep([660, 0], [880, 0.12, 0.25]);
-    else if (fresh.some((e) => e.kind === 'open')) beep([330, 0, 0.18]);
-  } else if (Object.keys(b.picks).length > Object.keys(a.picks).length) beep([520, 0, 0.04, 0.04]);
+  if (!old || !S.game) return;
+  const a = old.game, b = S.game, first = !a || !!a.winner && !b.winner;
+  const fresh = first ? [] : b.log.slice(Math.min(0, a.events - b.events) || b.log.length), has = (kind) => fresh.some((e) => e.kind === kind);
+  if (has('win')) { $('flash').hidden = true; return beep([523, 0, 0.2], [659, 0.15, 0.2], [784, 0.3, 0.4]); }
+  if (has('open')) beep([330, 0, 0.18]);
+  if (!b.winner && (first || a.turn !== b.turn)) {
+    const mine = me().team === b.turn, late = has('time'), at = late ? 1 : has('open') ? 0.3 : 0;
+    if (late) beep([220, 0, 0.4, 0.2, 'sawtooth'], [156, 0.42, 0.5, 0.2, 'sawtooth']); // a horn: the time is over
+    if (mine) beep([523, at, 0.18, 0.25, 'triangle'], [659, at + 0.16, 0.18, 0.25, 'triangle'], [784, at + 0.32, 0.4, 0.25, 'triangle']);
+    else beep([587, at, 0.2, 0.2, 'triangle'], [440, at + 0.2, 0.35, 0.2, 'triangle']);
+    flash(b.turn, late ? t('timeUp') : '', t('turnOf', t(b.turn)), mine ? t('yourTurn') : '');
+    if (mine && !muted) navigator.vibrate?.([200, 100, 200]);
+  } else if (has('hint')) beep([660, 0], [880, 0.12, 0.25]);
+  else if (a && Object.keys(b.picks).length > Object.keys(a.picks).length) beep([520, 0, 0.04, 0.06]);
 }
 
 async function copyLink() {
@@ -413,8 +429,13 @@ function tick() {
     const on = running_ && e.dataset.clock;
     e.textContent = on ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '';
     e.classList.toggle('late', !!on && sec <= 10);
+    e.classList.toggle('last', !!on && sec <= 5 && !g.paused);
   }
-  if (running_ && !g.paused && sec <= 5 && sec > 0 && sec !== lastBeep && me()?.team === g.turn) beep([740, 0, 0.06]);
+  if (running_ && !g.paused && sec !== lastBeep) {
+    const loud = me()?.team === g.turn ? 0.3 : 0.12; // the other team hears it too, but not so loud
+    if (sec === 10) beep([880, 0, 0.12, loud, 'triangle'], [880, 0.2, 0.12, loud, 'triangle']);
+    if (sec > 0 && sec <= 5) beep([sec > 3 ? 988 : 1319, 0, 0.15, loud, 'triangle'], ...(sec <= 3 ? [[1319, 0.25, 0.15, loud, 'triangle']] : []));
+  }
   lastBeep = sec;
 }
 setInterval(tick, 200);

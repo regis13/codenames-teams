@@ -10,6 +10,11 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   const open = async (name, lang, options) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: lang, ...options });
     await context.addInitScript((n) => { if (!localStorage.getItem('cn-name') && n) localStorage.setItem('cn-name', n); }, name);
+    await context.addInitScript(() => { // remember each note that sounds
+      window.notes = [];
+      const start = OscillatorNode.prototype.start;
+      OscillatorNode.prototype.start = function (...a) { window.notes.push(`${this.type} ${this.frequency.value}`); return start.apply(this, a); };
+    });
     const p = await context.newPage();
     p.setDefaultTimeout(6000);
     p.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
@@ -103,6 +108,7 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await red1.waitForSelector('#board.can-pick');
   await Promise.all([card(red1, red[1]).click(), card(red2, red[1]).click()]);
   await host.waitForSelector('#blue.active'); // number + 1 guesses
+  await blue1.waitForSelector('#flash.blue:has-text("Играет ваша команда")');
   await shot(blueCap, '07-blue-captain');
 
   // the black card ends the game
@@ -122,11 +128,26 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await host.click('.settings summary');
   await host.click('.settings >> text=Картинки');
   await host.waitForSelector('.choice[aria-pressed=true]:has-text("Картинки")');
+  const first = host.locator('.settings label.number:has-text("перш") input');
+  await first.fill('11');
+  await first.press('Tab');
   await host.click('.start .go');
   await red2.waitForSelector('.card.pic img');
   await red2.waitForFunction(() => [...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth > 0));
   await shot(host, '10-pictures-captain');
   await shot(red2, '11-pictures-phone');
+  // the time of the captain ends: ten seconds, five ticks, a horn, the turn of the other team
+  for (const p of [host, red1]) await p.evaluate(() => { window.notes.length = 0; });
+  await host.waitForSelector('.clock.last', { timeout: 9000 });
+  await shot(host, '12-last-seconds');
+  await host.waitForSelector('#flash:has-text("Час вийшов!")', { timeout: 9000 });
+  await shot(host, '13-time-is-over');
+  for (const p of [host, red1]) {
+    const notes = await p.evaluate(() => window.notes);
+    assert.equal(notes.filter((n) => n === 'triangle 988').length, 2, 'ticks: ' + notes);
+    assert.equal(notes.filter((n) => n === 'triangle 1319').length, 6, 'last ticks: ' + notes);
+    assert.equal(notes.filter((n) => n.startsWith('sawtooth')).length, 2, 'horn: ' + notes);
+  }
   await host.click('text=⏸');
   await red1.waitForSelector('#board.is-paused');
 
