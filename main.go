@@ -131,17 +131,23 @@ func (h *Hub) forget(r *Room) {
 	delete(h.rooms, r.id)
 }
 
-// evict removes one empty room: a room that nobody entered, if there is one, or the room that is empty for the longest time.
+// evict removes one empty room. The order: rooms that nobody entered in enterTime, rooms that everybody left,
+// new rooms, whose host is perhaps on the way. In each group the room goes that is empty for the longest time.
 func (h *Hub) evict() {
 	var oldest *Room
 	var since time.Time
-	var used bool
+	var group int
 	for _, r := range h.list() {
 		r.mu.Lock()
-		empty, entered := r.empty, r.entered
+		empty, n := r.empty, 0
+		if r.entered {
+			n = 1
+		} else if r.now().Sub(empty) < enterTime {
+			n = 2
+		}
 		r.mu.Unlock()
-		if !empty.IsZero() && (oldest == nil || used && !entered || used == entered && empty.Before(since)) {
-			oldest, since, used = r, empty, entered
+		if !empty.IsZero() && (oldest == nil || n < group || n == group && empty.Before(since)) {
+			oldest, since, group = r, empty, n
 		}
 	}
 	if oldest == nil {
@@ -200,7 +206,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // token returns the secret of this browser and makes one if necessary.
 func token(w http.ResponseWriter, r *http.Request) string {
 	if c, err := r.Cookie(cookieName); err == nil && len(c.Value) == 26 {
-		return c.Value
+		return strings.Clone(c.Value) // not a part of the complete Cookie header, which would stay in the memory
 	}
 	t := crand.Text()
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: t, Path: "/", MaxAge: 365 * 24 * 3600, HttpOnly: true,
@@ -240,6 +246,7 @@ func (h *Hub) handler() http.Handler {
 		case creating <- struct{}{}:
 			defer func() { <-creating }()
 		default:
+			w.Header().Set("Connection", "close") // do not wait for the body
 			writeJSON(w, 503, map[string]string{"error": "full"})
 			return
 		}
@@ -315,7 +322,7 @@ func (h *Hub) socket(w http.ResponseWriter, r *http.Request) {
 	if err != nil || json.Unmarshal(data, &hello) != nil || hello.Type != "hello" {
 		return
 	}
-	player, link, err := room.connect(c.Value, hello.Name)
+	player, link, err := room.connect(strings.Clone(c.Value), hello.Name)
 	if err == errGone {
 		ws.Close(closeNoRoom, "no room")
 		return

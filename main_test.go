@@ -149,23 +149,20 @@ func TestLimits(t *testing.T) {
 	set := defaultSettings(lib)
 	used := h.create(set)
 	p, c, _ := used.connect("a", "a")
-	left := h.create(set)
-	q, d, _ := left.connect("b", "b")
-	left.disconnect(q, d)
-	for range 2 * maxRooms { // rooms that nobody enters do not block the server and do not remove used rooms
+	for range 2 * maxRooms { // rooms that nobody enters do not block the server and do not remove a room with people
 		if h.create(set) == nil {
 			t.Fatal("full")
 		}
 	}
-	if len(h.rooms) != maxRooms || h.room(used.id) == nil || h.room(left.id) == nil {
-		t.Fatal(len(h.rooms), h.room(used.id), h.room(left.id))
+	if len(h.rooms) != maxRooms || h.room(used.id) == nil {
+		t.Fatal(len(h.rooms), h.room(used.id))
 	}
 	later := time.Now().Add(unusedTime + time.Second)
 	for _, r := range h.rooms {
 		r.now = func() time.Time { return later }
 	}
 	h.sweep()
-	if len(h.rooms) != 2 {
+	if len(h.rooms) != 1 {
 		t.Fatal(len(h.rooms))
 	}
 	used.disconnect(p, c)
@@ -198,6 +195,32 @@ func TestLimits(t *testing.T) {
 	}
 	if h.conns != 0 || len(h.from) != 0 {
 		t.Fatal(h.conns, h.from)
+	}
+}
+
+func TestEvictSparesNewRooms(t *testing.T) {
+	lib := testLibrary(t, 60)
+	h := &Hub{lib: lib, rooms: map[string]*Room{}}
+	set := defaultSettings(lib)
+	for range maxRooms - 1 { // somebody makes many rooms and enters each of them once
+		r := h.create(set)
+		p, c, _ := r.connect("a", "a")
+		r.disconnect(p, c)
+	}
+	friend := h.create(set)
+	for range 100 {
+		h.create(set)
+	}
+	if h.room(friend.id) == nil {
+		t.Fatal("the new room is gone before its host comes")
+	}
+	later := time.Now().Add(enterTime)
+	for _, r := range h.rooms {
+		r.now = func() time.Time { return later }
+	}
+	h.create(set)
+	if h.room(friend.id) != nil {
+		t.Fatal("a room that nobody entered must go first")
 	}
 }
 

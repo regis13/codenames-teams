@@ -202,7 +202,7 @@ func (g *Game) giveHint(team Color, text string, number int, by string, now time
 			return errOnCard
 		}
 	}
-	g.hint = &Hint{text, number}
+	g.hint = &Hint{strings.Clone(text), number}
 	g.guesses = noLimit
 	if g.set.Limit && number > 0 {
 		g.guesses = number + 1

@@ -18,6 +18,7 @@ const (
 	forgetTime = 3 * time.Minute  // absent players leave the list when no game runs
 	roomTime   = 2 * time.Hour    // an empty room is removed
 	unusedTime = 3 * time.Minute  // a room that nobody entered is removed
+	enterTime  = 10 * time.Second // the time that a host needs to enter the new room
 	maxPlayers = 40
 	maxConns   = 6 // browser tabs per player
 	maxName    = 20
