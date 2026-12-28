@@ -135,7 +135,7 @@ function message(text, canReturn) { // the end of the room for this player
     h('button.big', { onclick: () => { location.href = '/'; } }, t('toStart'))));
 }
 function startPage() {
-  $('top').replaceChildren(home ? h('a.flat', { href: home }, '← ' + t('allGames')) : '', h('span.grow'), langs());
+  $('top').replaceChildren(home ? h('a.flat', { href: home }, '← ' + t('allGames')) : '', h('span.grow'), rulesLink(t('rules')), langs());
   const create = async () => {
     if (!takeName()) return;
     const r = await fetch('/api/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: store.get('settings') || '{}' }).catch(() => null);
@@ -151,8 +151,17 @@ function startPage() {
     h('p.dim', null, t('haveCode')),
     h('div.row', null, h('input', { id: 'code', 'aria-label': t('haveCode'), autocapitalize: 'none', autocomplete: 'off', onkeydown: (e) => e.key === 'Enter' && enter() }), h('button', { onclick: enter }, t('join')))));
 }
+function rulesPage() {
+  const r = RULES[LANG], sign = { own: 'red', other: 'blue', neutral: 'neutral', black: 'black' };
+  document.title = 'Codenames: ' + r.title;
+  $('top').replaceChildren(h('a.flat', { href: '/' }, '← ' + r.back), h('span.grow'), langs());
+  const part = (x) => (x === 'cards' ? h('ul.results', null, r.cards.map(([k, name, text]) => h('li', null, h('span.chip', { class: sign[k] }, SIGN[sign[k]]), h('div', null, h('b', null, name), h('div', null, text)))))
+    : Array.isArray(x) ? h('ul', null, x.map((y) => h('li', null, y))) : h('p', null, x));
+  $('main').replaceChildren(h('article.box.rules', null, h('h1', null, r.title), r.sections.map(([name, ...parts]) => h('section', null, h('h2', null, name), parts.map(part)))));
+}
+const rulesLink = (...label) => h('a.flat', { href: '/rules', target: '_blank', rel: 'noopener', title: t('rules') }, ...label);
 function askName() {
-  $('top').replaceChildren(h('span.grow'), langs());
+  $('top').replaceChildren(h('span.grow'), rulesLink(t('rules')), langs());
   const go = () => takeName() && enterRoom();
   $('main').replaceChildren(h('section.box', null, h('h1', null, t('title')), nameField(), h('button.big.go', { onclick: go }, t('join'))));
   $('name').onkeydown = (e) => { if (e.key === 'Enter') go(); };
@@ -176,6 +185,7 @@ function render(old) {
     h('button.flat', { onclick: copyLink, title: t('copy') }, '🔗 ', h('b', null, S.room)),
     h('span.wins', { title: t('score') }, h('b.r', null, S.wins.red), ' : ', h('b.b', null, S.wins.blue)),
     h('span.grow'),
+    rulesLink('?'),
     S.game ? h('button.flat', { onclick: showHistory, title: t('history'), 'aria-label': t('history') }, '☰') : '',
     h('button.flat', { onclick: () => { muted = !muted; store.set('muted', muted ? '1' : '0'); render(S); }, title: t('sound'), 'aria-label': t('sound') }, muted ? '🔇' : '🔊'),
     h('button.flat.nick', { class: me().team, onclick: rename, title: t('rename') }, '✎ ', me().name),
@@ -445,7 +455,8 @@ setInterval(tick, 200);
 
 (async () => {
   try { ({ sets, home } = await (await fetch('/api/sets')).json()); } catch { /* the lists stay empty */ }
-  if (!roomID) startPage();
+  if (location.pathname === '/rules') rulesPage();
+  else if (!roomID) startPage();
   else if (store.get('name')) enterRoom();
   else askName();
 })();

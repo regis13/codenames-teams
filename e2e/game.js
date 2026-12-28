@@ -42,6 +42,19 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   await host.waitForURL(/\/r\/[a-z0-9]{6}$/);
   const link = host.url();
 
+  // the rules open in a new tab, in the language of the player; the room stays open
+  const [rules] = await Promise.all([host.context().waitForEvent('page'), host.click('#top a[href="/rules"]')]);
+  await rules.waitForSelector('h1:has-text("Правила гри")');
+  assert.equal(await rules.locator('.rules section').count(), 8);
+  await shot(rules, '14-rules');
+  await rules.click('text=RU');
+  await rules.waitForSelector('h1:has-text("Правила игры")');
+  await rules.setViewportSize({ width: 360, height: 740 });
+  assert.equal(await rules.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, 'the rules are wider than a phone');
+  await shot(rules, '15-rules-phone');
+  await rules.click('text=UK');
+  await rules.close();
+
   // the others come with the link
   const [red1, red2, blueCap, blue1] = await Promise.all([open('Ігор', 'uk-UA'), open('', 'ru-RU', phone), open('Алесь', 'be-BY'), open('Марк', 'ru-RU')]);
   await Promise.all([red1, red2, blueCap, blue1].map((p) => p.goto(link)));
@@ -127,6 +140,8 @@ const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ pa
   assert.match(await blue1.innerText('#bar'), /Победили красные/);
   assert.equal(await red1.locator('.card.blue').count() > 0, true, 'the key is visible at the end');
   await shot(red2, '08-end-phone');
+  assert.equal(await red2.locator('.player.self .name').evaluate((e) => e.scrollWidth - e.clientWidth), 0, 'the own name is cut');
+  assert.equal(await red2.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, 'the page is wider than the phone');
   await red1.click('[title="Історія ходів"]');
   await shot(red1, '09-history');
   await red1.click('dialog >> text=Закрити');

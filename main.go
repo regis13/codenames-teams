@@ -218,6 +218,7 @@ func (h *Hub) handler() http.Handler {
 	}
 	mux.HandleFunc("GET /{$}", page)
 	mux.HandleFunc("GET /r/{room}", page)
+	mux.HandleFunc("GET /rules", page)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok " + version + "\n")) })
 	mux.Handle("GET /web/", http.StripPrefix("/web/", noCache(http.FileServerFS(web))))
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "icon.svg") })

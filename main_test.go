@@ -69,7 +69,7 @@ func TestPagesAndFiles(t *testing.T) {
 	if json.Unmarshal([]byte(body), &v); len(v.Sets) < 3 {
 		t.Fatal(body)
 	}
-	for path, want := range map[string]int{"/web/app.js": 200, "/healthz": 200, "/pics/drawings/set.txt": 404, "/pics/nope/a.webp": 404, "/pics/drawings/..%2f..%2fwords%2fru-basic.webp": 400, "/x": 404} {
+	for path, want := range map[string]int{"/web/app.js": 200, "/healthz": 200, "/rules": 200, "/pics/drawings/set.txt": 404, "/pics/nope/a.webp": 404, "/pics/drawings/..%2f..%2fwords%2fru-basic.webp": 400, "/x": 404} {
 		if res, _ := get(path); res.StatusCode != want {
 			t.Errorf("%s: %d", path, res.StatusCode)
 		}
