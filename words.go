@@ -134,7 +134,7 @@ func (h *Hub) followWords(ctx context.Context, config *pgx.ConnConfig, files *Li
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(start) > 2*time.Minute {
+		if time.Since(start) > 10*time.Second {
 			wait = time.Second // the connection was good for some time
 		}
 		log.Printf("words: %v; the game continues with its last sets, next try in %v", err, wait)
